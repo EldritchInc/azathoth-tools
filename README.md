@@ -1,0 +1,59 @@
+# Azathoth Tools
+
+Tools for [Azathoth](https://github.com/EldritchInc/azathoth), the
+open-source AI workflow engine: the steps a workflow takes that are not a
+model's, such as reading a database or taking work from a queue. Each tool
+says how far it is trusted, and what it may touch.
+
+## A Tool
+
+Each tool has a folder of its own:
+
+```text
+tools/<name>/tool.json    the definition Azathoth imports
+tools/<name>/README.md    what it does, what it needs, and an example
+tools/<name>/trust.json   its trust tier, and what it declares it touches
+```
+
+`tools/<name>/tool.json` is a tool definition, as
+`azathoth tool import` reads it. `tools/<name>/README.md` says what the
+tool does, what it needs to run, and how a workflow calls it.
+
+## Installing One
+
+Clone this repository, then import the tool into your Azathoth instance:
+
+```bash
+git clone https://github.com/EldritchInc/azathoth-tools.git
+cd azathoth-tools
+azathoth tool import tools/<name>/tool.json
+```
+
+```powershell
+git clone https://github.com/EldritchInc/azathoth-tools.git
+cd azathoth-tools
+azathoth tool import tools/<name>/tool.json
+```
+
+Read its `README.md` and its `trust.json` first: a tool runs on your
+machine, with your data.
+
+## How Far a Tool Is Trusted
+
+Every tool is in one of three tiers. An **official** tool is written or
+adopted by Eldritch, Inc. and reviewed by it. A **reviewed** tool was
+submitted by someone else and reviewed by Eldritch, and is pinned by its
+digest. A **community** tool is listed here unreviewed, and is installed
+only by name and digest, never by default. Whatever its tier, a tool
+declares what it does: whether it reads, writes, deletes, sends or spends,
+and the data labels it handles. [TRUST.md](TRUST.md) is the policy.
+
+## Contributing
+
+Every commit is signed off by its author, and every tool comes with its
+`trust.json`. [CONTRIBUTING.md](CONTRIBUTING.md) says how to submit one.
+
+## License
+
+MIT; see [LICENSE](LICENSE). A tool's own dependencies keep their own
+licenses, which its `README.md` names.
