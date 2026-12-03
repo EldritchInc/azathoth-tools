@@ -43,6 +43,9 @@ jobs:
       - name: Test
         run: python -m pytest
 
+      - name: Check every tool's trust
+        run: python .github/scripts/check_tools.py
+
   # Each commit a pull request brings must be signed off by its author,
   # certifying the Developer Certificate of Origin, as in Azathoth itself. A
   # merge commit and Dependabot's are not checked.

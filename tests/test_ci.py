@@ -17,6 +17,7 @@ GATES = (
     "python -m ruff format --check .",
     "python -m mypy tests .github/scripts",
     "python -m pytest",
+    "python .github/scripts/check_tools.py",
 )
 """What every gate runs, in order."""
 

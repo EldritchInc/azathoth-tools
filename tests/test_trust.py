@@ -1,0 +1,235 @@
+"""Tests for the check that every tool says how far it is trusted and what it touches.
+
+Each test lays out a throwaway repository with the tools given, and runs
+the checker over it, as `make check` and CI run it over this one.
+"""
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parents[1]
+
+CHECKER = ROOT / ".github" / "scripts" / "check_tools.py"
+
+DEFINITION = b'{"definition": {"name": "sql_query"}}\n'
+
+DIGEST = f"sha256:{hashlib.sha256(DEFINITION).hexdigest()}"
+
+
+def tool(
+    root: Path,
+    name: str,
+    trust: object,
+    *,
+    files: tuple[str, ...] = ("tool.json", "README.md", "trust.json"),
+) -> None:
+    """Lay out one tool's folder, with the files named, and its trust as given."""
+
+    folder = root / "tools" / name
+    folder.mkdir(parents=True)
+
+    if "tool.json" in files:
+        (folder / "tool.json").write_bytes(DEFINITION)
+    if "README.md" in files:
+        (folder / "README.md").write_text(f"# {name}\n", encoding="utf-8")
+    if "trust.json" in files:
+        (folder / "trust.json").write_text(json.dumps(trust), encoding="utf-8")
+
+
+def trusted(
+    **changes: object,
+) -> dict[str, object]:
+    """Return a reviewed tool's trust, changed as given."""
+
+    return {
+        "tier": "reviewed",
+        "digest": DIGEST,
+        "side_effects": ["read"],
+        "data_labels": ["public", "internal"],
+        "reviewed_by": "eris",
+        **changes,
+    }
+
+
+def check(
+    root: Path,
+) -> subprocess.CompletedProcess[str]:
+    """Run the checker over a repository."""
+
+    return subprocess.run(
+        (sys.executable, str(CHECKER), str(root)),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+def problems(
+    root: Path,
+) -> list[str]:
+    """Return what the checker found wrong, one line each, after asserting it failed."""
+
+    checked = check(root)
+
+    assert checked.returncode == 1, checked.stdout
+
+    return checked.stderr.splitlines()[:-1]
+
+
+def test_this_repositorys_tools_are_all_declared() -> None:
+    checked = check(ROOT)
+
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_a_repository_without_tools_passes(
+    tmp_path: Path,
+) -> None:
+    checked = check(tmp_path)
+
+    assert checked.returncode == 0
+    assert checked.stdout == "No tool yet.\n"
+
+
+def test_a_tool_of_every_tier_declared_in_full_passes(
+    tmp_path: Path,
+) -> None:
+    tool(tmp_path, "sql_query", trusted(tier="official"))
+    tool(tmp_path, "sql_execute", trusted(side_effects=["read", "write", "delete"]))
+    tool(tmp_path, "word_count", trusted(tier="community", side_effects=[], reviewed_by=None))
+
+    checked = check(tmp_path)
+
+    assert checked.returncode == 0, checked.stderr
+    assert checked.stdout == "3 tools say how far they are trusted and what they touch.\n"
+
+
+def test_a_tool_without_its_files_fails(
+    tmp_path: Path,
+) -> None:
+    tool(tmp_path, "sql_query", trusted(), files=("tool.json",))
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: has no README.md.",
+        "tools/sql_query: has no trust.json.",
+    ]
+
+
+def test_a_tier_outside_the_three_fails(
+    tmp_path: Path,
+) -> None:
+    tool(tmp_path, "sql_query", trusted(tier="trusted"))
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: tier is 'trusted', not official, reviewed or community.",
+    ]
+
+
+def test_a_digest_that_is_not_the_definitions_fails(
+    tmp_path: Path,
+) -> None:
+    tool(tmp_path, "sql_query", trusted(digest="sha256:" + "0" * 64))
+
+    assert problems(tmp_path) == [
+        f"tools/sql_query: digest does not match tool.json, whose digest is {DIGEST}.",
+    ]
+
+
+def test_an_undeclared_side_effect_or_label_fails(
+    tmp_path: Path,
+) -> None:
+    tool(tmp_path, "sql_query", trusted(side_effects=["read", "launch"], data_labels=["secret"]))
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: side_effects names 'launch', not one of read, write, delete, send "
+        "or spend.",
+        "tools/sql_query: data_labels names 'secret', not one of public, internal or restricted.",
+    ]
+
+
+def test_a_tool_must_name_the_labels_it_handles(
+    tmp_path: Path,
+) -> None:
+    tool(tmp_path, "sql_query", trusted(data_labels=[]))
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: data_labels names none; a tool handles public data at least.",
+    ]
+
+
+def test_a_reviewed_tool_names_its_reviewer_and_a_community_one_none(
+    tmp_path: Path,
+) -> None:
+    tool(tmp_path, "sql_query", trusted(reviewed_by=None))
+    tool(tmp_path, "word_count", trusted(tier="community"))
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: a reviewed tool names who reviewed it, as reviewed_by.",
+        "tools/word_count: a community tool has not been reviewed; its reviewed_by is null.",
+    ]
+
+
+def test_missing_and_unknown_fields_fail(
+    tmp_path: Path,
+) -> None:
+    declared = trusted(safe=True)
+    del declared["side_effects"]
+    tool(tmp_path, "sql_query", declared)
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: trust.json has no side_effects.",
+        "tools/sql_query: trust.json has safe, which TRUST.md does not define.",
+    ]
+
+
+def test_trust_that_is_not_json_fails(
+    tmp_path: Path,
+) -> None:
+    tool(tmp_path, "sql_query", None)
+    (tmp_path / "tools" / "sql_query" / "trust.json").write_text("{", encoding="utf-8")
+
+    assert problems(tmp_path)[0].startswith("tools/sql_query: trust.json is not JSON:")
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_the_failure_says_how_many_tools_failed(
+    tmp_path: Path,
+    count: int,
+) -> None:
+    for index in range(count):
+        tool(tmp_path, f"tool_{index}", trusted(tier="trusted"))
+
+    checked = check(tmp_path)
+
+    assert checked.stderr.splitlines()[-1] == (
+        f"{count} of {count} tool{'' if count == 1 else 's'} fail TRUST.md's rules."
+    )
+
+
+def test_trust_md_names_every_tier_side_effect_and_label() -> None:
+    policy = " ".join((ROOT / "TRUST.md").read_text(encoding="utf-8").split())
+
+    for name in (
+        "## official",
+        "## reviewed",
+        "## community",
+        "`read`",
+        "`write`",
+        "`delete`",
+        "`send`",
+        "`spend`",
+        "`public`",
+        "`internal`",
+        "`restricted`",
+        "`digest`",
+        "`reviewed_by`",
+        "## Changing Tier",
+        "## A Tool That Says Less Than It Does",
+    ):
+        assert name in policy, name
