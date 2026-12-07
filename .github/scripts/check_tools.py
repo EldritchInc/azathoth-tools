@@ -197,7 +197,10 @@ def main(
 
         return 1
 
-    print(f"{len(folders)} tools say how far they are trusted and what they touch.")
+    if len(folders) == 1:
+        print("1 tool says how far it is trusted and what it touches.")
+    else:
+        print(f"{len(folders)} tools say how far they are trusted and what they touch.")
 
     return 0
 

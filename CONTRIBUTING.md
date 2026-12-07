@@ -28,7 +28,7 @@ py -m venv .venv
 python -m pip install -r requirements-dev.txt
 python -m ruff check .
 python -m ruff format --check .
-python -m mypy tests .github/scripts
+python -m mypy tests .github/scripts tools
 python -m pytest
 ```
 

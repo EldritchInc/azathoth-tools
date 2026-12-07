@@ -30,6 +30,12 @@ reviewed as code, and `tool.json` carries the same source, so
 changes, and the tool is reviewed again before its `trust.json` names the
 new one.
 
+## The Tools
+
+| Tool | What it does | Declares |
+| --- | --- | --- |
+| [`web_fetch`](tools/web_fetch/README.md) | Read one web page as text in citable segments, with its links | `read` |
+
 ## Installing One
 
 Clone this repository, then import the tool into your Azathoth instance:

@@ -303,6 +303,7 @@ def test_a_tool_carrying_the_source_beside_it_passes(
     checked = check(tmp_path)
 
     assert checked.returncode == 0, checked.stderr
+    assert checked.stdout == "1 tool says how far it is trusted and what it touches.\n"
 
 
 def test_a_tool_that_runs_no_source_needs_none_beside_it(
