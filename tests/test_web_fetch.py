@@ -8,19 +8,14 @@ allows private addresses but the one that shows they are refused.
 import hashlib
 import re
 import socket
-import threading
-from collections.abc import Iterator
-from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from azathoth.citations import SegmentedText
 from azathoth.tools import ToolExecutionError
 from pydantic import JsonValue
 
+from tests.conftest import Site
 from tests.harness import run
-
-PROXIES = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
 
 PAGE = b"""<!doctype html>
 <html>
@@ -53,74 +48,6 @@ BLOCKS = (
     "line one\n  line two",
     "blind again write",
 )
-
-
-@dataclass
-class Site:
-    """A site serving the pages it is given, and keeping every path asked for."""
-
-    base: str
-    pages: dict[str, tuple[int, dict[str, str], bytes]] = field(default_factory=dict)
-    asked: list[str] = field(default_factory=list)
-
-    def serve(
-        self,
-        path: str,
-        body: bytes,
-        media_type: str = "text/html; charset=utf-8",
-        status: int = 200,
-        **headers: str,
-    ) -> str:
-        """Serve a page at a path; return its URL."""
-
-        self.pages[path] = (status, {"Content-Type": media_type, **headers}, body)
-
-        return self.base + path
-
-
-@pytest.fixture(autouse=True)
-def no_proxy(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Reach the throwaway site directly, whatever proxy this machine names."""
-
-    for name in PROXIES:
-        monkeypatch.delenv(name, raising=False)
-
-
-@pytest.fixture
-def site() -> Iterator[Site]:
-    """Serve a throwaway site on this machine for one test."""
-
-    served = Site(base="")
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            served.asked.append(self.path)
-            status, headers, body = served.pages.get(
-                self.path, (404, {"Content-Type": "text/plain"}, b"gone")
-            )
-            self.send_response(status)
-
-            for name, value in headers.items():
-                self.send_header(name, value)
-
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, format: str, *args: object) -> None:
-            return None
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    served.base = f"http://127.0.0.1:{server.server_address[1]}"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    yield served
-
-    server.shutdown()
-    server.server_close()
 
 
 def fetch(

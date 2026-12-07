@@ -35,6 +35,7 @@ new one.
 | Tool | What it does | Declares |
 | --- | --- | --- |
 | [`web_fetch`](tools/web_fetch/README.md) | Read one web page as text in citable segments, with its links | `read` |
+| [`web_search`](tools/web_search/README.md) | Search the web with Brave Search, and return the pages found, ranked | `read`, `spend` |
 
 ## Installing One
 
