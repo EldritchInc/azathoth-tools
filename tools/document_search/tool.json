@@ -1,0 +1,189 @@
+{
+  "definition": {
+    "id": "d3000000-0000-4000-8000-000000000001",
+    "name": "document_search",
+    "description": "Search the .txt, .md and .pdf files of a folder, an S3 prefix, or both: divide them into segments a citation can name, and return the segments that best answer a query by BM25, each with its file, digest, segment, page and text.",
+    "version": "1.0.0",
+    "input_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "settings": {
+            "type": "object",
+            "properties": {
+              "folder": {
+                "type": "string"
+              },
+              "s3_prefix": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              "max_files": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10000
+              },
+              "max_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1073741824
+              }
+            }
+          }
+        },
+        "required": [
+          "query",
+          "settings"
+        ]
+      }
+    },
+    "output_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "searched": {
+            "type": "object",
+            "properties": {
+              "files": {
+                "type": "integer"
+              },
+              "segments": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "files",
+              "segments"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "rank": {
+                  "type": "integer"
+                },
+                "score": {
+                  "type": "number"
+                },
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "digest": {
+                  "type": "string"
+                },
+                "media_type": {
+                  "type": "string"
+                },
+                "segment": {
+                  "type": "string"
+                },
+                "page": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "rank",
+                "score",
+                "path",
+                "uri",
+                "digest",
+                "media_type",
+                "segment",
+                "page",
+                "text"
+              ]
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "uri",
+                "reason"
+              ]
+            }
+          }
+        },
+        "required": [
+          "query",
+          "searched",
+          "results",
+          "skipped"
+        ]
+      }
+    }
+  },
+  "implementations": [
+    {
+      "id": "d3000000-0000-4000-8000-000000000011",
+      "tool_id": "d3000000-0000-4000-8000-000000000001",
+      "tool_version": "1.0.0",
+      "version": "1.0.0",
+      "runtime": "process",
+      "entrypoint": "run",
+      "source": "\"\"\"Search a base of documents for the passages that best answer a query.\n\nThe documents are the .txt, .md, .markdown and .pdf files in a folder on\nthis machine, those under an S3 prefix, or both. Each search reads them\nafresh, divides them into segments a citation can name, and ranks every\nsegment against the query by BM25, so nothing is indexed or kept between\nruns.\n\nA text or Markdown file is divided at its blank lines, into segments s1, s2\nand on. A PDF is laid out with pdfminer.six, as segment_pdf lays one out,\nand each text box with text is one segment, p<PAGE>.s<N>, counting from 1\non each page. Segment text is in NFC. A segment's words are its runs of\nletters and digits, compared without case.\n\nIn a folder, files and folders whose names begin with a dot are left out,\nand so are links, so a search never leaves the folder it was given. A file\nthat cannot be read, such as a text file that is not UTF-8 or a PDF that\nneeds a password, is listed as skipped, with why. More files than max_files,\nor more bytes than max_bytes, fail the search rather than search part of\nthe base.\n\nEach result names its file, by its path in the folder or its S3 URI, with\nthe SHA-256 of its bytes, its media type, its segment and page, the\nsegment's text and its score.\n\nThe tool reads PDFs with pdfminer.six, which azathoth-ai's documents extra\ninstalls, and S3 with boto3, which its worker extra installs, each only\nwhen it needs one. A problem with its inputs exits with status 2, and every\nother failure with status 1; errors are written as UTF-8, whatever the\nplatform's encoding.\n\"\"\"\n\nimport hashlib\nimport io\nimport json\nimport math\nimport os\nimport re\nimport sys\nimport unicodedata\nfrom collections import Counter\nfrom collections.abc import Iterator\nfrom dataclasses import dataclass\nfrom pathlib import Path\nfrom typing import Any, Final\n\nNAME: Final = \"document_search\"\nS3_PREFIX: Final = \"s3://\"\nMEDIA_TYPES: Final = {\n    \".txt\": \"text/plain\",\n    \".md\": \"text/markdown\",\n    \".markdown\": \"text/markdown\",\n    \".pdf\": \"application/pdf\",\n}\nPDF: Final = \"application/pdf\"\n\nMAX_QUERY: Final = 1000\nDEFAULT_COUNT: Final = 10\nMAX_COUNT: Final = 50\nDEFAULT_MAX_FILES: Final = 1000\nMAX_FILES: Final = 10000\nDEFAULT_MAX_BYTES: Final = 256 * 1024 * 1024\nMAX_BYTES: Final = 1024 * 1024 * 1024\n\nK1: Final = 1.5\nB: Final = 0.75\nWORD: Final = re.compile(r\"[^\\W_]+\")\nBLANK_LINES: Final = re.compile(r\"\\n[ \\t]*\\n\")\nMISSING_PDFMINER: Final = (\n    \"document_search needs pdfminer.six to read PDFs, which is not installed; \"\n    \"install azathoth-ai[documents].\"\n)\nMISSING_BOTO3: Final = (\n    \"document_search needs boto3 to read S3, which is not installed; install azathoth-ai[worker].\"\n)\n\n\nclass Failure(Exception):\n    \"\"\"A failure to report on stderr, with the status to exit with.\"\"\"\n\n    def __init__(\n        self,\n        status: int,\n        message: str,\n    ) -> None:\n        super().__init__(message)\n        self.status = status\n        self.message = message\n\n\nclass Unreadable(Exception):\n    \"\"\"Why one file could not be read; the file is skipped.\"\"\"\n\n\n@dataclass(frozen=True)\nclass Plan:\n    \"\"\"One search, as the tool's inputs ask for it.\"\"\"\n\n    query: str\n    words: tuple[str, ...]\n    folder: Path | None\n    bucket: str | None\n    prefix: str\n    count: int\n    max_files: int\n    max_bytes: int\n\n\n@dataclass(frozen=True)\nclass Document:\n    \"\"\"One file of the base, by where it is, before it is read.\"\"\"\n\n    path: str | None\n    uri: str | None\n    media_type: str\n    size: int\n\n\n@dataclass(frozen=True)\nclass Passage:\n    \"\"\"One segment of one document, with its words.\"\"\"\n\n    document: Document\n    digest: str\n    segment: str\n    page: int | None\n    text: str\n    words: Counter[str]\n    length: int\n\n\ndef words_of(\n    text: str,\n) -> list[str]:\n    \"\"\"Return a text's words: its runs of letters and digits, without case.\"\"\"\n\n    return WORD.findall(unicodedata.normalize(\"NFC\", text).casefold())\n\n\ndef is_whole(\n    value: object,\n) -> bool:\n    \"\"\"Return whether a JSON value is an integer, and not a boolean.\"\"\"\n\n    return isinstance(value, int) and not isinstance(value, bool)\n\n\ndef parse(\n    inputs: object,\n) -> Plan:\n    \"\"\"Return the search the tool's inputs ask for.\"\"\"\n\n    query = inputs.get(\"query\") if isinstance(inputs, dict) else None\n\n    if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:\n        raise Failure(2, f\"document_search needs 'query' to be from 1 to {MAX_QUERY} characters.\")\n\n    words = tuple(dict.fromkeys(words_of(query)))\n\n    if not words:\n        raise Failure(2, \"document_search needs 'query' to have a word in it.\")\n\n    settings = inputs.get(\"settings\", {}) if isinstance(inputs, dict) else {}\n\n    if not isinstance(settings, dict):\n        raise Failure(2, \"document_search needs 'settings' to be an object.\")\n\n    def whole(name: str, default: int, least: int, most: int) -> int:\n        value = settings.get(name, default)\n\n        if not is_whole(value) or not least <= value <= most:\n            raise Failure(\n                2, f\"document_search needs '{name}' to be a whole number from {least} to {most}.\"\n            )\n\n        return int(value)\n\n    folder = settings.get(\"folder\")\n    s3_prefix = settings.get(\"s3_prefix\")\n\n    if folder is None and s3_prefix is None:\n        raise Failure(2, \"document_search needs a 'folder', an 's3_prefix', or both, to search.\")\n\n    if folder is not None and (not isinstance(folder, str) or not Path(folder).is_dir()):\n        raise Failure(2, f\"document_search needs 'folder' to be a folder; {folder!r} is not one.\")\n\n    bucket, prefix = None, \"\"\n\n    if s3_prefix is not None:\n        if not isinstance(s3_prefix, str) or not s3_prefix.startswith(S3_PREFIX):\n            raise Failure(2, \"document_search needs 's3_prefix' to be an s3:// URI.\")\n\n        bucket, _, prefix = s3_prefix[len(S3_PREFIX) :].partition(\"/\")\n\n        if not bucket:\n            raise Failure(2, \"document_search needs 's3_prefix' to name a bucket.\")\n\n    return Plan(\n        query=query,\n        words=words,\n        folder=Path(folder).resolve() if isinstance(folder, str) else None,\n        bucket=bucket,\n        prefix=prefix,\n        count=whole(\"count\", DEFAULT_COUNT, 1, MAX_COUNT),\n        max_files=whole(\"max_files\", DEFAULT_MAX_FILES, 1, MAX_FILES),\n        max_bytes=whole(\"max_bytes\", DEFAULT_MAX_BYTES, 1, MAX_BYTES),\n    )\n\n\ndef media_type_of(\n    name: str,\n) -> str | None:\n    \"\"\"Return the media type a file's name gives it, or None for one not searched.\"\"\"\n\n    return MEDIA_TYPES.get(os.path.splitext(name)[1].lower())\n\n\ndef in_folder(\n    folder: Path,\n) -> Iterator[Document]:\n    \"\"\"Yield the folder's documents, in order, leaving out hidden names and links.\"\"\"\n\n    for root, folders, files in os.walk(folder, followlinks=False):\n        folders[:] = sorted(name for name in folders if not name.startswith(\".\"))\n\n        for name in sorted(files):\n            path = Path(root) / name\n            media_type = media_type_of(name)\n\n            if name.startswith(\".\") or media_type is None or path.is_symlink():\n                continue\n\n            yield Document(\n                path=path.relative_to(folder).as_posix(),\n                uri=None,\n                media_type=media_type,\n                size=path.stat().st_size,\n            )\n\n\ndef s3_client() -> Any:\n    \"\"\"Return an S3 client, from boto3 and the credentials the tool was given.\"\"\"\n\n    try:\n        import boto3  # type: ignore[import-untyped,import-not-found,unused-ignore]\n    except ImportError as error:\n        raise Failure(1, MISSING_BOTO3) from error\n\n    return boto3.client(\"s3\")\n\n\ndef in_s3(\n    client: Any,\n    bucket: str,\n    prefix: str,\n) -> Iterator[Document]:\n    \"\"\"Yield the documents under an S3 prefix, in key order.\"\"\"\n\n    from botocore import exceptions  # type: ignore[import-untyped,import-not-found,unused-ignore]\n\n    try:\n        for page in client.get_paginator(\"list_objects_v2\").paginate(Bucket=bucket, Prefix=prefix):\n            for entry in page.get(\"Contents\", []):\n                key = entry[\"Key\"]\n                media_type = media_type_of(key)\n\n                if media_type is not None and not key.endswith(\"/\"):\n                    yield Document(\n                        path=None,\n                        uri=f\"{S3_PREFIX}{bucket}/{key}\",\n                        media_type=media_type,\n                        size=int(entry.get(\"Size\", 0)),\n                    )\n    except (exceptions.BotoCoreError, exceptions.ClientError) as error:\n        raise Failure(\n            1, f\"document_search could not list {S3_PREFIX}{bucket}/{prefix}: {error}.\"\n        ) from error\n\n\ndef read(\n    document: Document,\n    plan: Plan,\n    client: Any,\n) -> bytes:\n    \"\"\"Return a document's bytes.\"\"\"\n\n    if document.path is not None and plan.folder is not None:\n        try:\n            return (plan.folder / document.path).read_bytes()\n        except OSError as error:\n            raise Unreadable(f\"it could not be read: {error.strerror or error}\") from error\n\n    from botocore import exceptions  # type: ignore[import-untyped,import-not-found,unused-ignore]\n\n    key = (document.uri or \"\")[len(S3_PREFIX) + len(plan.bucket or \"\") + 1 :]\n\n    try:\n        body = client.get_object(Bucket=plan.bucket, Key=key)[\"Body\"]\n\n        try:\n            return bytes(body.read())\n        finally:\n            body.close()\n    except (exceptions.BotoCoreError, exceptions.ClientError) as error:\n        raise Unreadable(f\"it could not be read: {error}\") from error\n\n\ndef text_segments(\n    content: bytes,\n) -> list[tuple[str, int | None, str]]:\n    \"\"\"Divide a text file at its blank lines; return each segment's ID, page and text.\"\"\"\n\n    try:\n        text = content.decode(\"utf-8-sig\")\n    except UnicodeDecodeError as error:\n        raise Unreadable(f\"it is not UTF-8: {error.reason} at byte {error.start}\") from error\n\n    text = \"\\n\".join(line.rstrip() for line in text.replace(\"\\r\\n\", \"\\n\").split(\"\\n\"))\n    blocks = [block.strip(\"\\n\") for block in BLANK_LINES.split(text) if block.strip()]\n\n    return [\n        (f\"s{number}\", None, unicodedata.normalize(\"NFC\", block))\n        for number, block in enumerate(blocks, start=1)\n    ]\n\n\ndef pdf_segments(\n    content: bytes,\n) -> list[tuple[str, int | None, str]]:\n    \"\"\"Lay a PDF out; return each text box's segment ID, page and text.\"\"\"\n\n    try:\n        from pdfminer import (  # type: ignore[import-untyped,import-not-found,unused-ignore]\n            high_level,\n            layout,\n        )\n    except ImportError as error:\n        raise Failure(1, MISSING_PDFMINER) from error\n\n    found: list[tuple[str, int | None, str]] = []\n\n    try:\n        for number, page in enumerate(\n            high_level.extract_pages(io.BytesIO(content), laparams=layout.LAParams()), 1\n        ):\n            boxes = 0\n\n            for element in page:\n                if not isinstance(element, layout.LTTextContainer):\n                    continue\n\n                lines = (line.strip() for line in element.get_text().splitlines())\n                text = unicodedata.normalize(\"NFC\", \"\\n\".join(line for line in lines if line))\n\n                if text:\n                    boxes += 1\n                    found.append((f\"p{number}.s{boxes}\", number, text))\n    except Exception as error:\n        raise Unreadable(f\"it could not be laid out as a PDF: {type(error).__name__}\") from error\n\n    return found\n\n\ndef source_of(\n    document: Document,\n) -> dict[str, object]:\n    \"\"\"Return where a document is, as the tool's output names it.\"\"\"\n\n    return {\"path\": document.path, \"uri\": document.uri}\n\n\ndef ranked(\n    passages: list[Passage],\n    plan: Plan,\n) -> list[tuple[float, Passage]]:\n    \"\"\"Return the passages that share a word with the query, best first, by BM25.\"\"\"\n\n    if not passages:\n        return []\n\n    average = sum(passage.length for passage in passages) / len(passages) or 1.0\n    holding = {word: sum(word in passage.words for passage in passages) for word in plan.words}\n    scored = []\n\n    for order, passage in enumerate(passages):\n        score = 0.0\n\n        for word in plan.words:\n            frequency = passage.words.get(word, 0)\n\n            if not frequency:\n                continue\n\n            rarity = math.log(1 + (len(passages) - holding[word] + 0.5) / (holding[word] + 0.5))\n            weight = frequency + K1 * (1 - B + B * passage.length / average)\n            score += rarity * frequency * (K1 + 1) / weight\n\n        if score > 0:\n            scored.append((score, order, passage))\n\n    scored.sort(key=lambda each: (-each[0], each[1]))\n\n    return [(score, passage) for score, _, passage in scored[: plan.count]]\n\n\ndef search(\n    plan: Plan,\n) -> dict[str, object]:\n    \"\"\"Read and segment every document of the base, and rank its segments.\"\"\"\n\n    client = s3_client() if plan.bucket is not None else None\n    documents = list(in_folder(plan.folder)) if plan.folder is not None else []\n\n    if plan.bucket is not None:\n        documents += in_s3(client, plan.bucket, plan.prefix)\n\n    if len(documents) > plan.max_files:\n        raise Failure(\n            1,\n            f\"document_search found {len(documents)} files to search, more than its max_files \"\n            f\"of {plan.max_files}; search a narrower folder or prefix, or raise max_files.\",\n        )\n\n    total = sum(document.size for document in documents)\n\n    if total > plan.max_bytes:\n        raise Failure(\n            1,\n            f\"document_search found {total} bytes to search, more than its max_bytes of \"\n            f\"{plan.max_bytes}; search a narrower folder or prefix, or raise max_bytes.\",\n        )\n\n    passages: list[Passage] = []\n    skipped: list[dict[str, object]] = []\n\n    for document in documents:\n        try:\n            content = read(document, plan, client)\n            segments = (\n                pdf_segments(content) if document.media_type == PDF else text_segments(content)\n            )\n        except Unreadable as unreadable:\n            skipped.append({**source_of(document), \"reason\": f\"{unreadable}.\"})\n            continue\n\n        digest = hashlib.sha256(content).hexdigest()\n\n        for segment, page, text in segments:\n            counted = Counter(words_of(text))\n            passages.append(\n                Passage(document, digest, segment, page, text, counted, sum(counted.values()))\n            )\n\n    return {\n        \"query\": plan.query,\n        \"searched\": {\"files\": len(documents) - len(skipped), \"segments\": len(passages)},\n        \"results\": [\n            {\n                \"rank\": rank,\n                \"score\": round(score, 4),\n                **source_of(passage.document),\n                \"digest\": passage.digest,\n                \"media_type\": passage.document.media_type,\n                \"segment\": passage.segment,\n                \"page\": passage.page,\n                \"text\": passage.text,\n            }\n            for rank, (score, passage) in enumerate(ranked(passages, plan), start=1)\n        ],\n        \"skipped\": skipped,\n    }\n\n\ndef main() -> None:\n    \"\"\"Search as the tool's inputs ask, and print what was found.\"\"\"\n\n    try:\n        try:\n            inputs = json.load(sys.stdin)\n        except json.JSONDecodeError as error:\n            raise Failure(\n                2, f\"document_search needs its inputs as a JSON object: {error}.\"\n            ) from error\n\n        output = search(parse(inputs))\n    except Failure as failure:\n        sys.stderr.buffer.write(failure.message.encode(\"utf-8\"))\n        sys.stderr.flush()\n        sys.exit(failure.status)\n\n    json.dump(output, sys.stdout)\n\n\nif __name__ == \"__main__\":\n    main()\n",
+      "command": [
+        "python"
+      ],
+      "timeout_seconds": 600.0,
+      "environment": [
+        "AWS_*",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy"
+      ]
+    }
+  ],
+  "test_cases": []
+}

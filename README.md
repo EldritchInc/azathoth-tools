@@ -34,6 +34,7 @@ new one.
 
 | Tool | What it does | Declares |
 | --- | --- | --- |
+| [`document_search`](tools/document_search/README.md) | Find the passages of a folder's or S3 prefix's documents that best answer a query | `read` |
 | [`web_fetch`](tools/web_fetch/README.md) | Read one web page as text in citable segments, with its links | `read` |
 | [`web_search`](tools/web_search/README.md) | Search the web with Brave Search, and return the pages found, ranked | `read`, `spend` |
 
