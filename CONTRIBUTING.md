@@ -66,6 +66,8 @@ Dependabot's, are not checked.
 A tool is a folder, `tools/<name>/`, holding:
 
 - `tool.json`, the definition `azathoth tool import` reads;
+- `<name>.py`, its source, which runs in a process of its own: its inputs
+  arrive as JSON on stdin, and its output leaves as JSON on stdout;
 - `README.md`, saying what it does, what it needs to run, what each input
   and output means, and an example workflow step that calls it;
 - `trust.json`, its tier and what it declares it touches, as
@@ -76,9 +78,20 @@ reads its code against its declaration: a tool that sends, writes,
 deletes or spends must say so, and one that says less than it does is not
 listed. Name its dependencies, and their licenses, in its `README.md`.
 
+`tool.json` carries the tool's source in its `process` implementation.
+Write the source in `<name>.py`, then copy it into the definition with
+`make tools`, or on Windows with
+`python .github/scripts/embed_tools.py`. The check refuses a definition
+that does not carry exactly the source beside it, and a tool that would
+run in Azathoth's own process.
+
+Test a tool as Azathoth runs it: `tests/harness.py` runs its definition
+with Azathoth's own executor, so it sees only what it grants itself.
+
 ## Before Opening a Pull Request
 
 ```bash
+make tools
 make check
 python .github/scripts/check_sign_off.py main..HEAD
 ```

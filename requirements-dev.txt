@@ -1,3 +1,4 @@
+azathoth-ai
 mypy
 pytest
 ruff

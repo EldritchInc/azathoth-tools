@@ -229,7 +229,147 @@ def test_trust_md_names_every_tier_side_effect_and_label() -> None:
         "`restricted`",
         "`digest`",
         "`reviewed_by`",
+        "## A Tool Runs in a Process of Its Own",
         "## Changing Tier",
         "## A Tool That Says Less Than It Does",
     ):
         assert name in policy, name
+
+
+# A tool's source
+
+
+TOOL_ID = "c9000000-0000-4000-8000-000000000001"
+
+SOURCE = "import json\nimport sys\n\njson.dump(json.load(sys.stdin), sys.stdout)\n"
+
+
+def implementation(
+    number: int = 1,
+    runtime: str = "process",
+    source: str | None = SOURCE,
+) -> dict[str, object]:
+    """Return one implementation of the tool, carrying the source given."""
+
+    found: dict[str, object] = {
+        "id": f"c9000000-0000-4000-8000-00000000001{number}",
+        "tool_id": TOOL_ID,
+        "tool_version": "1.0.0",
+        "version": "1.0.0",
+        "runtime": runtime,
+    }
+
+    if source is not None:
+        found["source"] = source
+
+    return found
+
+
+def sourced(
+    root: Path,
+    implementations: list[dict[str, object]],
+    *,
+    beside: str | None = SOURCE,
+    name: str = "sql_query",
+) -> None:
+    """Lay out a reviewed tool of these implementations, its source beside it when given."""
+
+    folder = root / "tools" / name
+    folder.mkdir(parents=True)
+    definition = (
+        json.dumps(
+            {"definition": {"id": TOOL_ID, "name": name}, "implementations": implementations},
+            indent=2,
+        )
+        + "\n"
+    ).encode()
+
+    (folder / "tool.json").write_bytes(definition)
+    (folder / "README.md").write_text(f"# {name}\n", encoding="utf-8")
+    (folder / "trust.json").write_text(
+        json.dumps(trusted(digest=f"sha256:{hashlib.sha256(definition).hexdigest()}")),
+        encoding="utf-8",
+    )
+
+    if beside is not None:
+        (folder / f"{name}.py").write_text(beside, encoding="utf-8")
+
+
+def test_a_tool_carrying_the_source_beside_it_passes(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [implementation()])
+
+    checked = check(tmp_path)
+
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_a_tool_that_runs_no_source_needs_none_beside_it(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [implementation(runtime="workflow", source=None)], beside=None)
+
+    checked = check(tmp_path)
+
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_a_definition_that_does_not_carry_the_source_beside_it_fails(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [implementation(1), implementation(2, source="print('{}')\n")])
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: implementation c9000000-0000-4000-8000-000000000012 does not carry "
+        "sql_query.py; run make tools, then review its digest.",
+    ]
+
+
+def test_a_process_implementation_without_a_source_does_not_carry_it(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [implementation(source=None)])
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: implementation c9000000-0000-4000-8000-000000000011 does not carry "
+        "sql_query.py; run make tools, then review its digest.",
+    ]
+
+
+def test_a_source_that_is_not_beside_its_definition_fails(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [implementation()], beside=None)
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: implementation c9000000-0000-4000-8000-000000000011 runs a source, "
+        "but sql_query.py is not beside it.",
+    ]
+
+
+def test_a_tool_that_would_run_in_azathoths_own_process_fails(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [implementation(runtime="python")])
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: implementation c9000000-0000-4000-8000-000000000011 runs in "
+        "Azathoth's own process; a tool here runs in a process of its own.",
+    ]
+
+
+def test_a_definition_that_is_not_json_fails(
+    tmp_path: Path,
+) -> None:
+    tool(tmp_path, "sql_query", None)
+    folder = tmp_path / "tools" / "sql_query"
+    (folder / "tool.json").write_text("{", encoding="utf-8")
+    (folder / "trust.json").write_text(
+        json.dumps(trusted(digest=f"sha256:{hashlib.sha256(b'{').hexdigest()}")),
+        encoding="utf-8",
+    )
+
+    (found,) = problems(tmp_path)
+
+    assert found.startswith("tools/sql_query: tool.json is not JSON:")

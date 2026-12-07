@@ -1,4 +1,4 @@
-.PHONY: install check
+.PHONY: install check tools
 
 install:
 	python -m pip install -r requirements-dev.txt
@@ -9,3 +9,6 @@ check:
 	python -m mypy tests .github/scripts
 	python -m pytest
 	python .github/scripts/check_tools.py
+
+tools:
+	python .github/scripts/embed_tools.py

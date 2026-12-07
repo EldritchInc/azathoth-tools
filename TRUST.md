@@ -63,6 +63,18 @@ should never see restricted data does not list it.
 Azathoth 1.8 reads these declarations, and lets an instance refuse a tool
 by what it does. Until then, review enforces them.
 
+## A Tool Runs in a Process of Its Own
+
+Azathoth can run a tool in its own process, where the tool sees everything
+Azathoth can: every key, and every database. No tool here does. Each runs
+in a process of its own, seeing only the platform's base variables and the
+variables its definition grants it, and those grants are part of its
+digest. The check refuses a tool that would run in Azathoth's process.
+
+A tool's source is beside its definition, as `tools/<name>/<name>.py`, and
+the check refuses a definition that does not carry exactly that source, so
+what is reviewed is what runs.
+
 ## Changing Tier
 
 - A community tool becomes reviewed when Eldritch reviews it at its

@@ -3,10 +3,12 @@
     python .github/scripts/check_tools.py [ROOT]
 
 Each folder under `tools/` must hold `tool.json`, `README.md` and
-`trust.json`. Its trust names a tier, the digest of its `tool.json`, the
-side effects and data labels it declares, and, unless it is a community
-tool, who reviewed it. Each tool that breaks a rule is named, and the check
-fails.
+`trust.json`. A tool runs in a process of its own, never in Azathoth's, and
+its definition carries exactly the source beside it, `<name>.py`, so what is
+reviewed is what runs. Its trust names a tier, the digest of its
+`tool.json`, the side effects and data labels it declares, and, unless it
+is a community tool, who reviewed it. Each tool that breaks a rule is
+named, and the check fails.
 """
 
 import hashlib
@@ -31,6 +33,12 @@ FIELDS: Final = ("tier", "digest", "side_effects", "data_labels", "reviewed_by")
 FILES: Final = ("tool.json", "README.md", "trust.json")
 """What each tool's folder holds."""
 
+PROCESS: Final = "process"
+"""The runtime that runs a tool's source in a process of its own."""
+
+IN_PROCESS: Final = "python"
+"""The runtime that runs a tool's source in Azathoth's own process."""
+
 
 def either(
     names: Sequence[str],
@@ -49,12 +57,58 @@ def digest_of(
     return f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"
 
 
+def source_problems(
+    folder: Path,
+) -> list[str]:
+    """Return why a tool's definition does not run exactly the source beside it."""
+
+    path = folder / "tool.json"
+
+    if not path.is_file():
+        return []
+
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        return [f"tool.json is not JSON: {error}."]
+
+    implementations = document.get("implementations", []) if isinstance(document, dict) else []
+    beside = folder / f"{folder.name}.py"
+    source = beside.read_text(encoding="utf-8") if beside.is_file() else None
+    found = []
+
+    for implementation in implementations if isinstance(implementations, list) else []:
+        if not isinstance(implementation, dict):
+            continue
+
+        identifier = implementation.get("id")
+        runtime = implementation.get("runtime")
+
+        if runtime == IN_PROCESS:
+            found.append(
+                f"implementation {identifier} runs in Azathoth's own process; "
+                "a tool here runs in a process of its own."
+            )
+        elif runtime == PROCESS and source is None and "source" in implementation:
+            found.append(
+                f"implementation {identifier} runs a source, but {beside.name} is not beside it."
+            )
+        elif runtime == PROCESS and implementation.get("source") != source:
+            found.append(
+                f"implementation {identifier} does not carry {beside.name}; "
+                "run make tools, then review its digest."
+            )
+
+    return found
+
+
 def problems(
     folder: Path,
 ) -> list[str]:
     """Return why one tool's folder breaks TRUST.md's rules; empty when it does not."""
 
     found = [f"has no {name}." for name in FILES if not (folder / name).is_file()]
+    found += source_problems(folder)
 
     if not (folder / "trust.json").is_file():
         return found

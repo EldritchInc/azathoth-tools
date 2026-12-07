@@ -20,6 +20,9 @@ def test_the_readme_says_what_a_tool_is_and_how_to_install_one() -> None:
         "# Azathoth Tools",
         "`tools/<name>/tool.json`",
         "`tools/<name>/README.md`",
+        "`tools/<name>/<name>.py`",
+        "`make tools`",
+        "a process of its own",
         "azathoth tool import tools/<name>/tool.json",
         "official",
         "reviewed",
@@ -51,4 +54,11 @@ def test_every_gate_runs_with_the_settings_azathoth_uses() -> None:
 
     requirements = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8").split()
 
-    assert requirements == ["mypy", "pytest", "ruff"]
+    assert requirements == ["azathoth-ai", "mypy", "pytest", "ruff"]
+
+
+def test_contributing_says_how_a_tools_source_reaches_its_definition() -> None:
+    contributing = text("CONTRIBUTING.md")
+
+    for words in ("`<name>.py`", "make tools", "python .github/scripts/embed_tools.py"):
+        assert words in contributing, words
