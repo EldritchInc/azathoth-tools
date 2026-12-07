@@ -15,7 +15,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 GATES = (
     "python -m ruff check .",
     "python -m ruff format --check .",
-    "python -m mypy tests .github/scripts",
+    "python -m mypy tests .github/scripts tools",
     "python -m pytest",
     "python .github/scripts/check_tools.py",
 )

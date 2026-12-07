@@ -1,3 +1,4 @@
+azathoth-ai[documents,worker]
 mypy
 pytest
 ruff

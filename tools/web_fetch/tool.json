@@ -1,0 +1,144 @@
+{
+  "definition": {
+    "id": "d1000000-0000-4000-8000-000000000001",
+    "name": "web_fetch",
+    "description": "Read one web page with an HTTP(S) GET, within size, time and redirect limits, refusing private addresses and what robots.txt disallows, and return its text in segments a citation can name, with its links, or why it could not be read.",
+    "version": "1.0.0",
+    "input_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "settings": {
+            "type": "object",
+            "properties": {
+              "max_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 20971520
+              },
+              "timeout_seconds": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 60
+              },
+              "max_redirects": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10
+              },
+              "max_links": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
+              },
+              "allow_private": {
+                "type": "boolean"
+              },
+              "respect_robots": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    },
+    "output_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "type": "string"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "final_url": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url",
+                "text"
+              ]
+            }
+          },
+          "extraction": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "url",
+          "fetched_at",
+          "read"
+        ]
+      }
+    }
+  },
+  "implementations": [
+    {
+      "id": "d1000000-0000-4000-8000-000000000011",
+      "tool_id": "d1000000-0000-4000-8000-000000000001",
+      "tool_version": "1.0.0",
+      "version": "1.0.0",
+      "runtime": "process",
+      "entrypoint": "run",
+      "source": "\"\"\"Read one web page as text, in segments a citation can name.\n\nThe page is read with an HTTP(S) GET of at most max_bytes, each request\nwaiting at most timeout_seconds. Redirects are followed, at most\nmax_redirects of them, and every URL on the way is checked again before it\nis read: it must be http or https, its host must resolve only to public\naddresses unless allow_private is set, and its site's robots.txt must allow\nit unless respect_robots is unset. A robots.txt that is missing, or refused\nwith any other 4xx status, allows everything; one that cannot be read\nallows nothing, as RFC 9309 says.\n\nA text/html page becomes text by its blocks: each paragraph, heading, list\nitem, table cell or other block is one segment, its whitespace collapsed,\nits line breaks kept; scripts, styles, navigation and the document's head\nare left out, but for its title. Any other text/* page is divided into\nsegments at its blank lines. Segments are named s1, s2, and so on, and\njoined by a blank line. The text is in NFC. The page's links are listed,\nresolved against the page, http and https only, without fragments, each\nonce.\n\nWhatever the page says is returned as a segmented text, as Azathoth's\ndocument tools write one (ADR 0113), with the digest of the bytes read. A\npage that cannot be read, for whatever reason, is returned unread with the\nreason, so a workflow reading many pages carries on past one that is gone.\n\nThe tool uses Python's standard library only. A problem with its inputs\nexits with status 2; errors are written as UTF-8, whatever the platform's\nencoding.\n\"\"\"\n\nimport codecs\nimport hashlib\nimport http.client\nimport ipaddress\nimport json\nimport re\nimport socket\nimport sys\nimport unicodedata\nfrom dataclasses import dataclass\nfrom datetime import UTC, datetime\nfrom email.message import Message\nfrom html.parser import HTMLParser\nfrom typing import Final\nfrom urllib.error import HTTPError, URLError\nfrom urllib.parse import urldefrag, urljoin, urlsplit\nfrom urllib.request import HTTPRedirectHandler, OpenerDirector, Request, build_opener\nfrom urllib.robotparser import RobotFileParser\n\nNAME: Final = \"web_fetch\"\nVERSION: Final = \"1.0.0\"\nAGENT: Final = \"AzathothWebFetch\"\nUSER_AGENT: Final = f\"{AGENT}/{VERSION} (+https://github.com/EldritchInc/azathoth-tools)\"\nACCEPT: Final = \"text/html, text/plain;q=0.9, text/*;q=0.8\"\n\nDEFAULT_MAX_BYTES: Final = 2 * 1024 * 1024\nMAX_BYTES: Final = 20 * 1024 * 1024\nDEFAULT_TIMEOUT_SECONDS: Final = 20.0\nMAX_TIMEOUT_SECONDS: Final = 60.0\nDEFAULT_MAX_REDIRECTS: Final = 5\nMAX_REDIRECTS: Final = 10\nDEFAULT_MAX_LINKS: Final = 200\nMAX_LINKS: Final = 1000\nROBOTS_MAX_BYTES: Final = 500 * 1024\n\"\"\"How much of a robots.txt is read, as RFC 9309 asks a crawler to parse at least.\"\"\"\n\nSCHEMES: Final = (\"http\", \"https\")\nHTML: Final = \"text/html\"\nTEXT_PREFIX: Final = \"text/\"\nMEDIA_TYPE_PATTERN: Final = re.compile(r\"^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$\")\nMETA_CHARSET: Final = re.compile(rb\"\"\"<meta[^>]+charset\\s*=\\s*[\"']?\\s*([A-Za-z0-9_.:-]+)\"\"\", re.I)\nBLANK_LINES: Final = re.compile(r\"\\n[ \\t]*\\n\")\n\nSKIPPED: Final = frozenset(\n    {\"head\", \"script\", \"style\", \"noscript\", \"template\", \"svg\", \"math\", \"iframe\", \"nav\"}\n)\n\"\"\"Elements whose text is not the page's, left out with everything inside them.\"\"\"\n\nBLOCKS: Final = frozenset(\n    {\n        \"address\",\n        \"article\",\n        \"aside\",\n        \"blockquote\",\n        \"body\",\n        \"caption\",\n        \"dd\",\n        \"details\",\n        \"dialog\",\n        \"div\",\n        \"dl\",\n        \"dt\",\n        \"fieldset\",\n        \"figcaption\",\n        \"figure\",\n        \"footer\",\n        \"form\",\n        \"h1\",\n        \"h2\",\n        \"h3\",\n        \"h4\",\n        \"h5\",\n        \"h6\",\n        \"header\",\n        \"hr\",\n        \"li\",\n        \"main\",\n        \"ol\",\n        \"p\",\n        \"pre\",\n        \"section\",\n        \"summary\",\n        \"table\",\n        \"td\",\n        \"th\",\n        \"tr\",\n        \"ul\",\n    }\n)\n\"\"\"Elements that begin and end a segment.\"\"\"\n\n\nclass Failure(Exception):\n    \"\"\"A problem with the tool's inputs, to report on stderr with the status to exit with.\"\"\"\n\n    def __init__(\n        self,\n        status: int,\n        message: str,\n    ) -> None:\n        super().__init__(message)\n        self.status = status\n        self.message = message\n\n\nclass Unreadable(Exception):\n    \"\"\"Why a page could not be read, with the HTTP status it answered with, if any.\"\"\"\n\n    def __init__(\n        self,\n        reason: str,\n        status: int | None = None,\n    ) -> None:\n        super().__init__(reason)\n        self.reason = sentence(reason)\n        self.status = status\n\n\n@dataclass(frozen=True)\nclass Plan:\n    \"\"\"One fetch, as the tool's inputs ask for it.\"\"\"\n\n    url: str\n    max_bytes: int\n    timeout_seconds: float\n    max_redirects: int\n    max_links: int\n    allow_private: bool\n    respect_robots: bool\n\n\n@dataclass(frozen=True)\nclass Response:\n    \"\"\"A page as it was read: where from, its status, its headers and its bytes.\"\"\"\n\n    url: str\n    status: int\n    headers: Message\n    body: bytes\n\n\nclass NoRedirects(HTTPRedirectHandler):\n    \"\"\"Leave every redirect to the tool, which checks each URL before it follows it.\"\"\"\n\n    def redirect_request(\n        self,\n        req: Request,\n        fp: object,\n        code: int,\n        msg: str,\n        headers: Message,\n        newurl: str,\n    ) -> None:\n        return None\n\n\nOPENER: Final[OpenerDirector] = build_opener(NoRedirects)\n\nROBOTS: dict[str, RobotFileParser | None] = {}\n\"\"\"Each site's robots.txt this run read, or None where it allows nothing.\"\"\"\n\n\ndef sentence(\n    text: str,\n) -> str:\n    \"\"\"Return text ending with exactly one period.\"\"\"\n\n    return text.rstrip().rstrip(\".\") + \".\"\n\n\ndef is_whole(\n    value: object,\n) -> bool:\n    \"\"\"Return whether a JSON value is an integer, and not a boolean.\"\"\"\n\n    return isinstance(value, int) and not isinstance(value, bool)\n\n\ndef parse(\n    inputs: object,\n) -> Plan:\n    \"\"\"Return the fetch the tool's inputs ask for.\"\"\"\n\n    if not isinstance(inputs, dict):\n        raise Failure(2, \"web_fetch needs 'url' to be an http or https URL.\")\n\n    url = inputs.get(\"url\")\n    parts = urlsplit(url) if isinstance(url, str) else None\n\n    if parts is None or parts.scheme not in SCHEMES or not parts.hostname:\n        raise Failure(2, \"web_fetch needs 'url' to be an http or https URL.\")\n\n    settings = inputs.get(\"settings\", {})\n\n    if not isinstance(settings, dict):\n        raise Failure(2, \"web_fetch needs 'settings' to be an object.\")\n\n    def whole(name: str, default: int, least: int, most: int) -> int:\n        value = settings.get(name, default)\n\n        if not is_whole(value) or not least <= value <= most:\n            raise Failure(\n                2, f\"web_fetch needs '{name}' to be a whole number from {least} to {most}.\"\n            )\n\n        return int(value)\n\n    def flag(name: str, default: bool) -> bool:\n        value = settings.get(name, default)\n\n        if not isinstance(value, bool):\n            raise Failure(2, f\"web_fetch needs '{name}' to be true or false.\")\n\n        return value\n\n    timeout = settings.get(\"timeout_seconds\", DEFAULT_TIMEOUT_SECONDS)\n\n    if (\n        isinstance(timeout, bool)\n        or not isinstance(timeout, int | float)\n        or not 0 < timeout <= MAX_TIMEOUT_SECONDS\n    ):\n        raise Failure(\n            2,\n            \"web_fetch needs 'timeout_seconds' to be more than 0 and at most \"\n            f\"{MAX_TIMEOUT_SECONDS:g}.\",\n        )\n\n    return Plan(\n        url=urldefrag(url)[0] if isinstance(url, str) else \"\",\n        max_bytes=whole(\"max_bytes\", DEFAULT_MAX_BYTES, 1, MAX_BYTES),\n        timeout_seconds=float(timeout),\n        max_redirects=whole(\"max_redirects\", DEFAULT_MAX_REDIRECTS, 0, MAX_REDIRECTS),\n        max_links=whole(\"max_links\", DEFAULT_MAX_LINKS, 0, MAX_LINKS),\n        allow_private=flag(\"allow_private\", False),\n        respect_robots=flag(\"respect_robots\", True),\n    )\n\n\ndef refusal(\n    url: str,\n    plan: Plan,\n) -> str | None:\n    \"\"\"Return why a URL may not be read, or None when it may.\"\"\"\n\n    parts = urlsplit(url)\n\n    try:\n        port = parts.port\n    except ValueError:\n        return f\"web_fetch cannot read {url}, whose port is not a number\"\n\n    if parts.scheme not in SCHEMES or not parts.hostname:\n        return f\"web_fetch reads only http and https URLs; {url} is not one\"\n\n    if plan.allow_private:\n        return None\n\n    host = parts.hostname\n\n    try:\n        found = socket.getaddrinfo(\n            host, port or (443 if parts.scheme == \"https\" else 80), type=socket.SOCK_STREAM\n        )\n    except (socket.gaierror, UnicodeError) as error:\n        return f\"web_fetch could not find {host}: {error}\"\n\n    for *_, address in found:\n        ip = ipaddress.ip_address(str(address[0]).split(\"%\", 1)[0])\n\n        if not ip.is_global or ip.is_multicast:\n            named = \"\" if host == str(ip) else f\" is at {ip}, which\"\n\n            return f\"web_fetch reads only public addresses; {host}{named} is not one\"\n\n    return None\n\n\ndef robots_allow(\n    url: str,\n    plan: Plan,\n) -> bool:\n    \"\"\"Return whether the robots.txt of a URL's site allows this tool to read it.\"\"\"\n\n    parts = urlsplit(url)\n    site = f\"{parts.scheme}://{parts.netloc}\"\n\n    if site not in ROBOTS:\n        try:\n            response = get(f\"{site}/robots.txt\", plan, robots=False, limit=ROBOTS_MAX_BYTES)\n        except Unreadable as unreadable:\n            missing = unreadable.status is not None and 400 <= unreadable.status < 500\n            parser = RobotFileParser()\n            parser.parse([] if missing else [\"User-agent: *\", \"Disallow: /\"])\n            ROBOTS[site] = parser\n        else:\n            parser = RobotFileParser()\n            parser.parse(response.body.decode(\"utf-8\", errors=\"replace\").splitlines())\n            ROBOTS[site] = parser\n\n    found = ROBOTS[site]\n\n    return found is not None and found.can_fetch(AGENT, url)\n\n\ndef get(\n    url: str,\n    plan: Plan,\n    *,\n    robots: bool,\n    limit: int | None = None,\n) -> Response:\n    \"\"\"Read a URL, following redirects and checking each URL on the way.\n\n    With a limit, at most that many bytes are read and the rest dropped;\n    without one, a page larger than max_bytes is unreadable.\n    \"\"\"\n\n    current = url\n\n    for _ in range(plan.max_redirects + 1):\n        refused = refusal(current, plan)\n\n        if refused is not None:\n            raise Unreadable(refused)\n\n        if robots and not robots_allow(current, plan):\n            raise Unreadable(f\"web_fetch is not allowed to read {current} by its site's robots.txt\")\n\n        request = Request(current, headers={\"User-Agent\": USER_AGENT, \"Accept\": ACCEPT})\n\n        try:\n            response = OPENER.open(request, timeout=plan.timeout_seconds)\n        except HTTPError as error:\n            location = error.headers.get(\"Location\") if error.headers is not None else None\n            error.close()\n\n            if 300 <= error.code < 400 and location:\n                current = urldefrag(urljoin(current, location))[0]\n                continue\n\n            raise Unreadable(\n                f\"web_fetch got HTTP {error.code} {error.reason} from {current}\", error.code\n            ) from error\n        except (URLError, OSError, http.client.HTTPException, ValueError) as error:\n            reason = error.reason if isinstance(error, URLError) else error\n            raise Unreadable(f\"web_fetch could not read {current}: {reason}\") from error\n\n        with response:\n            cap = limit if limit is not None else plan.max_bytes\n\n            try:\n                body = response.read(cap + 1)\n            except (OSError, http.client.HTTPException) as error:\n                raise Unreadable(f\"web_fetch could not read {current}: {error}\") from error\n\n            if len(body) > cap and limit is None:\n                raise Unreadable(\n                    f\"web_fetch found {current} larger than its max_bytes of {cap}\",\n                    response.status,\n                )\n\n            return Response(\n                url=current, status=response.status, headers=response.headers, body=body[:cap]\n            )\n\n    raise Unreadable(\n        f\"web_fetch followed {plan.max_redirects} redirects from {url} without reaching a page\"\n    )\n\n\ndef decoded(\n    response: Response,\n    media_type: str,\n) -> str:\n    \"\"\"Return a page's text: by its declared charset, else an HTML page's meta, else UTF-8.\"\"\"\n\n    charset = response.headers.get_content_charset()\n\n    if charset is None and media_type == HTML:\n        match = META_CHARSET.search(response.body[:4096])\n        charset = match.group(1).decode(\"ascii\") if match else None\n\n    try:\n        codecs.lookup(charset or \"utf-8\")\n    except LookupError:\n        charset = None\n\n    text = response.body.decode(charset or \"utf-8\", errors=\"replace\")\n\n    return unicodedata.normalize(\"NFC\", text.removeprefix(\"﻿\").replace(\"\\r\\n\", \"\\n\"))\n\n\ndef collapsed(\n    text: str,\n) -> str:\n    \"\"\"Return text with its whitespace collapsed, each line kept.\"\"\"\n\n    lines = (\" \".join(line.split()) for line in text.split(\"\\n\"))\n\n    return \"\\n\".join(line for line in lines if line)\n\n\nclass Blocks(HTMLParser):\n    \"\"\"Divide an HTML page into its blocks of text, its title and its links.\"\"\"\n\n    def __init__(\n        self,\n        url: str,\n    ) -> None:\n        super().__init__(convert_charrefs=True)\n        self.base = url\n        self.blocks: list[str] = []\n        self.title: str | None = None\n        self.links: list[dict[str, str]] = []\n        self._seen: set[str] = set()\n        self._buffer: list[str] = []\n        self._skipping = 0\n        self._preformatted = 0\n        self._in_title = False\n        self._title: list[str] = []\n        self._anchors: list[tuple[str | None, list[str]]] = []\n\n    def handle_starttag(\n        self,\n        tag: str,\n        attrs: list[tuple[str, str | None]],\n    ) -> None:\n        named = dict(attrs)\n\n        if tag == \"title\":\n            self._in_title = True\n        elif tag == \"base\" and named.get(\"href\"):\n            self.base = urljoin(self.base, named[\"href\"] or \"\")\n        elif tag in SKIPPED:\n            self._skipping += 1\n        elif self._skipping:\n            return\n        elif tag in BLOCKS:\n            self.flush()\n            self._preformatted += tag == \"pre\"\n        elif tag == \"br\":\n            self._buffer.append(\"\\n\")\n        elif tag == \"a\":\n            self._anchors.append((named.get(\"href\"), []))\n\n    def handle_endtag(\n        self,\n        tag: str,\n    ) -> None:\n        if tag == \"title\":\n            self._in_title = False\n            self.title = self.title or \" \".join(\"\".join(self._title).split()) or None\n        elif tag in SKIPPED:\n            self._skipping = max(self._skipping - 1, 0)\n        elif self._skipping:\n            return\n        elif tag in BLOCKS:\n            self.flush()\n            self._preformatted -= tag == \"pre\" and self._preformatted > 0\n        elif tag == \"a\" and self._anchors:\n            href, text = self._anchors.pop()\n            self.link(href, \" \".join(\"\".join(text).split()))\n\n    def handle_data(\n        self,\n        data: str,\n    ) -> None:\n        if self._in_title:\n            self._title.append(data)\n\n        if self._skipping:\n            return\n\n        self._buffer.append(data if self._preformatted else data.replace(\"\\n\", \" \"))\n\n        for _, text in self._anchors:\n            text.append(data)\n\n    def link(\n        self,\n        href: str | None,\n        text: str,\n    ) -> None:\n        \"\"\"List a link once, resolved against the page, if it is http or https.\"\"\"\n\n        if not href:\n            return\n\n        url = urldefrag(urljoin(self.base, href.strip()))[0]\n\n        if urlsplit(url).scheme in SCHEMES and url not in self._seen:\n            self._seen.add(url)\n            self.links.append({\"url\": url, \"text\": text})\n\n    def flush(\n        self,\n    ) -> None:\n        \"\"\"End the block under way, keeping it if it has text.\"\"\"\n\n        text = \"\".join(self._buffer)\n        self._buffer = []\n\n        if self._preformatted:\n            lines = [line.rstrip() for line in text.split(\"\\n\")]\n            block = \"\\n\".join(lines).strip(\"\\n\")\n        else:\n            block = collapsed(text)\n\n        if block.strip():\n            self.blocks.append(block)\n\n    def close(\n        self,\n    ) -> None:\n        super().close()\n        self.flush()\n\n        while self._anchors:\n            href, text = self._anchors.pop()\n            self.link(href, \" \".join(\"\".join(text).split()))\n\n\ndef segmented(\n    blocks: list[str],\n    digest: str,\n    media_type: str,\n) -> dict[str, object]:\n    \"\"\"Return blocks of text as a segmented text: joined by blank lines, one segment each.\"\"\"\n\n    segments = []\n    position = 0\n\n    for number, block in enumerate(blocks, start=1):\n        start = position + (2 if number > 1 else 0)\n        segments.append({\"id\": f\"s{number}\", \"start\": start, \"end\": start + len(block)})\n        position = start + len(block)\n\n    return {\n        \"tool\": NAME,\n        \"version\": VERSION,\n        \"source_digest\": digest,\n        \"media_type\": media_type,\n        \"text\": \"\\n\\n\".join(blocks),\n        \"segments\": segments,\n    }\n\n\ndef fetch(\n    plan: Plan,\n) -> dict[str, object]:\n    \"\"\"Read the page a plan names; return it as the tool's output, read or not.\"\"\"\n\n    fetched_at = datetime.now(UTC).replace(microsecond=0).isoformat().replace(\"+00:00\", \"Z\")\n    unread: dict[str, object] = {\"url\": plan.url, \"fetched_at\": fetched_at, \"read\": False}\n\n    try:\n        response = get(plan.url, plan, robots=plan.respect_robots)\n    except Unreadable as unreadable:\n        status = {} if unreadable.status is None else {\"status\": unreadable.status}\n\n        return {**unread, \"reason\": unreadable.reason, **status}\n\n    media_type = response.headers.get_content_type()\n\n    if not media_type.startswith(TEXT_PREFIX) or MEDIA_TYPE_PATTERN.match(media_type) is None:\n        return {\n            **unread,\n            \"reason\": f\"web_fetch reads text and HTML pages; {response.url} is {media_type}.\",\n            \"status\": response.status,\n        }\n\n    digest = hashlib.sha256(response.body).hexdigest()\n    text = decoded(response, media_type)\n    title: str | None = None\n    links: list[dict[str, str]] = []\n\n    if media_type == HTML:\n        parser = Blocks(response.url)\n        parser.feed(text)\n        parser.close()\n        blocks = [unicodedata.normalize(\"NFC\", block) for block in parser.blocks]\n        title = parser.title\n        links = parser.links[: plan.max_links]\n    else:\n        blocks = [\n            block.strip(\"\\n\")\n            for block in BLANK_LINES.split(\"\\n\".join(line.rstrip() for line in text.split(\"\\n\")))\n            if block.strip()\n        ]\n\n    return {\n        \"url\": plan.url,\n        \"fetched_at\": fetched_at,\n        \"read\": True,\n        \"final_url\": response.url,\n        \"status\": response.status,\n        \"media_type\": media_type,\n        \"size_bytes\": len(response.body),\n        \"digest\": digest,\n        \"title\": title,\n        \"links\": links,\n        \"extraction\": segmented(blocks, digest, media_type),\n    }\n\n\ndef main() -> None:\n    \"\"\"Read the page the tool's inputs name, and print it.\"\"\"\n\n    try:\n        try:\n            inputs = json.load(sys.stdin)\n        except json.JSONDecodeError as error:\n            raise Failure(2, f\"web_fetch needs its inputs as a JSON object: {error}.\") from error\n\n        plan = parse(inputs)\n    except Failure as failure:\n        sys.stderr.buffer.write(failure.message.encode(\"utf-8\"))\n        sys.stderr.flush()\n        sys.exit(failure.status)\n\n    json.dump(fetch(plan), sys.stdout)\n\n\nif __name__ == \"__main__\":\n    main()\n",
+      "command": [
+        "python"
+      ],
+      "timeout_seconds": 120.0,
+      "environment": [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR"
+      ]
+    }
+  ],
+  "test_cases": []
+}

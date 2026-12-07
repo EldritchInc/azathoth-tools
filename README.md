@@ -11,6 +11,7 @@ Each tool has a folder of its own:
 
 ```text
 tools/<name>/tool.json    the definition Azathoth imports
+tools/<name>/<name>.py    its source, which tool.json carries
 tools/<name>/README.md    what it does, what it needs, and an example
 tools/<name>/trust.json   its trust tier, and what it declares it touches
 ```
@@ -18,6 +19,24 @@ tools/<name>/trust.json   its trust tier, and what it declares it touches
 `tools/<name>/tool.json` is a tool definition, as
 `azathoth tool import` reads it. `tools/<name>/README.md` says what the
 tool does, what it needs to run, and how a workflow calls it.
+
+A tool runs in a process of its own, as Azathoth's `process` runtime runs
+it: its inputs arrive as JSON on stdin, its output leaves as JSON on
+stdout, and it sees only the platform's base variables and those its
+definition grants it. Its source is `tools/<name>/<name>.py`, read and
+reviewed as code, and `tool.json` carries the same source, so
+`azathoth tool import` takes the tool whole. After changing a source,
+`make tools` copies it into `tool.json`. The definition's digest then
+changes, and the tool is reviewed again before its `trust.json` names the
+new one.
+
+## The Tools
+
+| Tool | What it does | Declares |
+| --- | --- | --- |
+| [`document_search`](tools/document_search/README.md) | Find the passages of a folder's or S3 prefix's documents that best answer a query | `read` |
+| [`web_fetch`](tools/web_fetch/README.md) | Read one web page as text in citable segments, with its links | `read` |
+| [`web_search`](tools/web_search/README.md) | Search the web with Brave Search, and return the pages found, ranked | `read`, `spend` |
 
 ## Installing One
 
