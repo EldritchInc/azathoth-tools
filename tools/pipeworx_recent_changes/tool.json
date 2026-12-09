@@ -1,0 +1,77 @@
+{
+  "definition": {
+    "id": "8b5774a9-530a-5dd8-b64f-0fbfdd1b05b2",
+    "name": "pipeworx_recent_changes",
+    "description": "Ask Pipeworx what changed for a US public company since a date: its new SEC filings and the news that mentions it, naming which sources answered and which failed.",
+    "version": "1.0.0",
+    "input_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "company"
+            ],
+            "description": "Entity type. Only \"company\" supported today."
+          },
+          "value": {
+            "type": "string",
+            "description": "Ticker (e.g., \"AAPL\") or zero-padded CIK (e.g., \"0000320193\")."
+          },
+          "since": {
+            "type": "string",
+            "description": "Window start, ISO date (\"2026-04-01\") or relative (\"7d\", \"30d\", \"3m\", \"1y\"). Use \"30d\" or \"1m\" for typical monitoring."
+          }
+        },
+        "required": [
+          "type",
+          "value",
+          "since"
+        ],
+        "examples": [
+          {
+            "type": "company",
+            "value": "AAPL",
+            "since": "30d"
+          }
+        ]
+      }
+    },
+    "output_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "implementations": [
+    {
+      "id": "b88b1a6d-e49a-5b2a-9847-36ac2ee6bdd7",
+      "tool_id": "8b5774a9-530a-5dd8-b64f-0fbfdd1b05b2",
+      "tool_version": "1.0.0",
+      "version": "1.0.0",
+      "runtime": "mcp",
+      "timeout_seconds": 60.0,
+      "mcp": {
+        "server": {
+          "url": "https://gateway.pipeworx.io/pipeworx-catalog/mcp"
+        },
+        "tool": "recent_changes",
+        "schema_digest": "e71a296f11b127657dc0a01b399d288ad5c9d5cca67bf0c09a214e55162a6234",
+        "credentials": {
+          "authorization": "PIPEWORX_API_KEY"
+        }
+      }
+    }
+  ],
+  "test_cases": []
+}

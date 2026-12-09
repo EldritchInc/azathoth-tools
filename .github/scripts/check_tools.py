@@ -5,18 +5,22 @@
 Each folder under `tools/` must hold `tool.json`, `README.md` and
 `trust.json`. A tool runs in a process of its own, never in Azathoth's, and
 its definition carries exactly the source beside it, `<name>.py`, so what is
-reviewed is what runs. Its trust names a tier, the digest of its
-`tool.json`, the side effects and data labels it declares, and, unless it
-is a community tool, who reviewed it. Each tool that breaks a rule is
-named, and the check fails.
+reviewed is what runs. A tool another server runs is reached over https,
+pinned to its schemas, bounded by a timeout, given its key only by the name
+of a variable, never handed restricted data, and declares that it reads.
+Its trust names a tier, the digest of its `tool.json`, the side effects and
+data labels it declares, and, unless it is a community tool, who reviewed
+it. Each tool that breaks a rule is named, and the check fails.
 """
 
 import hashlib
 import json
+import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlsplit
 
 TIERS: Final = ("official", "reviewed", "community")
 """How far a tool is trusted, most first."""
@@ -39,6 +43,12 @@ PROCESS: Final = "process"
 IN_PROCESS: Final = "python"
 """The runtime that runs a tool's source in Azathoth's own process."""
 
+MCP: Final = "mcp"
+"""The runtime that calls a tool another server serves over MCP."""
+
+SCHEMA_DIGEST: Final = re.compile(r"^[0-9a-f]{64}$")
+"""How an MCP tool's pinned schemas are named: their SHA-256, in lowercase hex."""
+
 
 def either(
     names: Sequence[str],
@@ -57,10 +67,10 @@ def digest_of(
     return f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"
 
 
-def source_problems(
+def implementations_of(
     folder: Path,
-) -> list[str]:
-    """Return why a tool's definition does not run exactly the source beside it."""
+) -> list[dict[str, object]] | str:
+    """Return a tool's implementations, or why its definition cannot be read."""
 
     path = folder / "tool.json"
 
@@ -70,17 +80,28 @@ def source_problems(
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
-        return [f"tool.json is not JSON: {error}."]
+        return f"tool.json is not JSON: {error}."
 
     implementations = document.get("implementations", []) if isinstance(document, dict) else []
+
+    return [
+        implementation
+        for implementation in (implementations if isinstance(implementations, list) else [])
+        if isinstance(implementation, dict)
+    ]
+
+
+def source_problems(
+    folder: Path,
+    implementations: Sequence[Mapping[str, object]],
+) -> list[str]:
+    """Return why a tool's definition does not run exactly the source beside it."""
+
     beside = folder / f"{folder.name}.py"
     source = beside.read_text(encoding="utf-8") if beside.is_file() else None
     found = []
 
-    for implementation in implementations if isinstance(implementations, list) else []:
-        if not isinstance(implementation, dict):
-            continue
-
+    for implementation in implementations:
         identifier = implementation.get("id")
         runtime = implementation.get("runtime")
 
@@ -102,16 +123,116 @@ def source_problems(
     return found
 
 
+def binding_problems(
+    implementation: Mapping[str, object],
+) -> list[str]:
+    """Return why one MCP implementation breaks the rules for a tool another server runs."""
+
+    identifier = implementation.get("id")
+    named = f"implementation {identifier}"
+    binding = implementation.get("mcp")
+
+    if not isinstance(binding, dict):
+        return [f"{named} names no MCP binding."]
+
+    found = []
+    server = binding.get("server")
+    server = server if isinstance(server, dict) else {}
+
+    if "command" in server:
+        found.append(
+            f"{named} starts its MCP server with a command; a tool here reaches its server "
+            "over https, so it runs no code this repository does not hold."
+        )
+    else:
+        url = server.get("url")
+        parts = urlsplit(url) if isinstance(url, str) else None
+
+        if parts is None or parts.scheme != "https" or not parts.hostname:
+            found.append(f"{named} reaches its MCP server at {url!r}, not an https URL.")
+        elif parts.username is not None or parts.password is not None or parts.query:
+            found.append(
+                f"{named} carries something in its server's URL beyond where it is; "
+                "a key is named by credentials.authorization, and read when each call is made."
+            )
+        elif parts.fragment:
+            found.append(f"{named} reaches its MCP server at a URL with a fragment.")
+
+    tool = binding.get("tool")
+
+    if not isinstance(tool, str) or not tool:
+        found.append(f"{named} names no tool its MCP server serves.")
+
+    schema_digest = binding.get("schema_digest")
+
+    if not isinstance(schema_digest, str) or SCHEMA_DIGEST.match(schema_digest) is None:
+        found.append(f"{named} pins no schemas; its schema_digest is 64 lowercase hex characters.")
+
+    timeout = implementation.get("timeout_seconds")
+
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
+        found.append(f"{named} sets no timeout_seconds; a call of another server is bounded.")
+
+    if implementation.get("environment"):
+        found.append(
+            f"{named} grants environment variables; a server reached over https is sent none."
+        )
+
+    return found
+
+
+def remote_problems(
+    folder: Path,
+    implementations: Sequence[Mapping[str, object]],
+    trust: Mapping[str, object] | None,
+) -> list[str]:
+    """Return why a tool another server runs breaks the rules for one; empty when it does not."""
+
+    remote = [each for each in implementations if each.get("runtime") == MCP]
+
+    if not remote:
+        return []
+
+    found = [problem for each in remote for problem in binding_problems(each)]
+    beside = folder / f"{folder.name}.py"
+
+    if beside.is_file() and all(each.get("runtime") == MCP for each in implementations):
+        found.append(f"{beside.name} is beside a tool another server runs, which runs no source.")
+
+    if trust is None:
+        return found
+
+    side_effects = trust.get("side_effects")
+    labels = trust.get("data_labels")
+
+    if isinstance(side_effects, list) and "read" not in side_effects:
+        found.append("a tool another server runs declares read: it reads what that server says.")
+
+    if isinstance(labels, list) and "restricted" in labels:
+        found.append(
+            "a tool another server runs sends what it is given to that server, so it never "
+            "handles restricted data."
+        )
+
+    return found
+
+
 def problems(
     folder: Path,
 ) -> list[str]:
     """Return why one tool's folder breaks TRUST.md's rules; empty when it does not."""
 
     found = [f"has no {name}." for name in FILES if not (folder / name).is_file()]
-    found += source_problems(folder)
+    implementations = implementations_of(folder)
+
+    if isinstance(implementations, str):
+        found.append(implementations)
+        implementations = []
+
+    found += source_problems(folder, implementations)
 
     if not (folder / "trust.json").is_file():
-        return found
+        return found + remote_problems(folder, implementations, None)
 
     try:
         trust = json.loads((folder / "trust.json").read_text(encoding="utf-8"))
@@ -162,7 +283,7 @@ def problems(
     if tier == "community" and reviewer is not None:
         found.append("a community tool has not been reviewed; its reviewed_by is null.")
 
-    return found
+    return found + remote_problems(folder, implementations, trust)
 
 
 def main(

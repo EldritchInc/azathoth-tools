@@ -1,0 +1,12 @@
+{
+  "tier": "official",
+  "digest": "sha256:e25d6d7744c7b5fef712e2f4ceebd943c170e72e8217ad503d2cae18ff6baa1c",
+  "side_effects": [
+    "read",
+    "spend"
+  ],
+  "data_labels": [
+    "public"
+  ],
+  "reviewed_by": "OMontano"
+}

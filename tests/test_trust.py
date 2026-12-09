@@ -1,7 +1,8 @@
 """Tests for the check that every tool says how far it is trusted and what it touches.
 
 Each test lays out a throwaway repository with the tools given, and runs
-the checker over it, as `make check` and CI run it over this one.
+the checker over it, as `make check` and CI run it over this one. A tool
+another server runs is laid out as `azathoth tool from-mcp` writes one.
 """
 
 import hashlib
@@ -230,6 +231,10 @@ def test_trust_md_names_every_tier_side_effect_and_label() -> None:
         "`digest`",
         "`reviewed_by`",
         "## A Tool Runs in a Process of Its Own",
+        "## A Tool Another Server Runs",
+        "`schema_digest`",
+        "`credentials.authorization`",
+        "`timeout_seconds`",
         "## Changing Tier",
         "## A Tool That Says Less Than It Does",
     ):
@@ -271,8 +276,12 @@ def sourced(
     *,
     beside: str | None = SOURCE,
     name: str = "sql_query",
+    **changes: object,
 ) -> None:
-    """Lay out a reviewed tool of these implementations, its source beside it when given."""
+    """Lay out a reviewed tool of these implementations, its source beside it when given.
+
+    Its trust is a reviewed tool's, pinned to the definition, and changed as given.
+    """
 
     folder = root / "tools" / name
     folder.mkdir(parents=True)
@@ -287,7 +296,7 @@ def sourced(
     (folder / "tool.json").write_bytes(definition)
     (folder / "README.md").write_text(f"# {name}\n", encoding="utf-8")
     (folder / "trust.json").write_text(
-        json.dumps(trusted(digest=f"sha256:{hashlib.sha256(definition).hexdigest()}")),
+        json.dumps(trusted(digest=f"sha256:{hashlib.sha256(definition).hexdigest()}", **changes)),
         encoding="utf-8",
     )
 
@@ -374,3 +383,235 @@ def test_a_definition_that_is_not_json_fails(
     (found,) = problems(tmp_path)
 
     assert found.startswith("tools/sql_query: tool.json is not JSON:")
+
+
+# A tool another server runs
+
+
+SCHEMAS = "ab44b8dc15fe419b36f3fb80cbaac3cc3f103a0229a663dc609ab81fe3cf40a3"
+
+REMOTE = "c9000000-0000-4000-8000-000000000011"
+
+
+def remote(
+    *,
+    server: dict[str, object] | None = None,
+    tool: object = "search",
+    schema_digest: object = SCHEMAS,
+    authorization: str | None = "SEARCH_TOKEN",
+    **changes: object,
+) -> dict[str, object]:
+    """Return an MCP implementation as `tool from-mcp` writes one, changed as given."""
+
+    binding: dict[str, object] = {
+        "server": {"url": "https://mcp.example.com/mcp"} if server is None else server,
+        "tool": tool,
+        "schema_digest": schema_digest,
+    }
+
+    if authorization is not None:
+        binding["credentials"] = {"authorization": authorization}
+
+    return {
+        **implementation(source=None, runtime="mcp"),
+        "timeout_seconds": 30.0,
+        "mcp": binding,
+        **changes,
+    }
+
+
+def test_a_tool_another_server_runs_over_https_passes(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [remote()], beside=None, side_effects=["read", "spend"])
+
+    checked = check(tmp_path)
+
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_a_server_that_needs_no_key_passes(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [remote(authorization=None)], beside=None)
+
+    checked = check(tmp_path)
+
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_a_server_the_tool_would_start_with_a_command_fails(
+    tmp_path: Path,
+) -> None:
+    sourced(
+        tmp_path,
+        [remote(server={"command": ["npx", "-y", "@acme/search"]}, authorization=None)],
+        beside=None,
+    )
+
+    assert problems(tmp_path) == [
+        f"tools/sql_query: implementation {REMOTE} starts its MCP server with a command; a tool "
+        "here reaches its server over https, so it runs no code this repository does not hold.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        {"url": "http://mcp.example.com/mcp"},
+        {"url": "https:///mcp"},
+        {"url": 7},
+        {},
+    ],
+)
+def test_a_server_not_reached_over_https_fails(
+    tmp_path: Path,
+    server: dict[str, object],
+) -> None:
+    sourced(tmp_path, [remote(server=server)], beside=None)
+
+    assert problems(tmp_path) == [
+        f"tools/sql_query: implementation {REMOTE} reaches its MCP server at "
+        f"{server.get('url')!r}, not an https URL.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://eris:hunter2@mcp.example.com/mcp",
+        "https://eris@mcp.example.com/mcp",
+        "https://mcp.example.com/mcp?api_key=hunter2",
+    ],
+)
+def test_a_server_url_carrying_a_key_fails(
+    tmp_path: Path,
+    url: str,
+) -> None:
+    sourced(tmp_path, [remote(server={"url": url})], beside=None)
+
+    assert problems(tmp_path) == [
+        f"tools/sql_query: implementation {REMOTE} carries something in its server's URL beyond "
+        "where it is; a key is named by credentials.authorization, and read when each call is "
+        "made.",
+    ]
+
+
+def test_a_server_url_with_a_fragment_fails(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [remote(server={"url": "https://mcp.example.com/mcp#tools"})], beside=None)
+
+    assert problems(tmp_path) == [
+        f"tools/sql_query: implementation {REMOTE} reaches its MCP server at a URL with a "
+        "fragment.",
+    ]
+
+
+def test_a_tool_that_names_no_tool_or_pins_no_schemas_fails(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [remote(tool="", schema_digest="ABC")], beside=None)
+
+    assert problems(tmp_path) == [
+        f"tools/sql_query: implementation {REMOTE} names no tool its MCP server serves.",
+        f"tools/sql_query: implementation {REMOTE} pins no schemas; its schema_digest is 64 "
+        "lowercase hex characters.",
+    ]
+
+
+def test_an_mcp_implementation_without_a_binding_fails(
+    tmp_path: Path,
+) -> None:
+    unbound = remote()
+    del unbound["mcp"]
+    sourced(tmp_path, [unbound], beside=None)
+
+    assert problems(tmp_path) == [
+        f"tools/sql_query: implementation {REMOTE} names no MCP binding.",
+    ]
+
+
+@pytest.mark.parametrize("timeout", [None, 0, -5.0, True, "30"])
+def test_a_tool_another_server_runs_without_a_timeout_fails(
+    tmp_path: Path,
+    timeout: object,
+) -> None:
+    unbounded = remote(timeout_seconds=timeout)
+
+    if timeout is None:
+        del unbounded["timeout_seconds"]
+
+    sourced(tmp_path, [unbounded], beside=None)
+
+    assert problems(tmp_path) == [
+        f"tools/sql_query: implementation {REMOTE} sets no timeout_seconds; a call of another "
+        "server is bounded.",
+    ]
+
+
+def test_a_tool_another_server_runs_grants_no_variables(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [remote(environment=["AWS_SECRET_ACCESS_KEY"])], beside=None)
+
+    assert problems(tmp_path) == [
+        f"tools/sql_query: implementation {REMOTE} grants environment variables; a server "
+        "reached over https is sent none.",
+    ]
+
+
+def test_a_source_beside_a_tool_another_server_runs_fails(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [remote()])
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: sql_query.py is beside a tool another server runs, which runs no source.",
+    ]
+
+
+def test_a_tool_another_server_runs_declares_that_it_reads(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [remote()], beside=None, side_effects=["spend"])
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: a tool another server runs declares read: it reads what that server "
+        "says.",
+    ]
+
+
+def test_a_tool_another_server_runs_never_handles_restricted_data(
+    tmp_path: Path,
+) -> None:
+    sourced(tmp_path, [remote()], beside=None, data_labels=["public", "restricted"])
+
+    assert problems(tmp_path) == [
+        "tools/sql_query: a tool another server runs sends what it is given to that server, so "
+        "it never handles restricted data.",
+    ]
+
+
+def test_every_rule_a_tool_another_server_runs_breaks_is_named(
+    tmp_path: Path,
+) -> None:
+    sourced(
+        tmp_path,
+        [remote(server={"url": "http://mcp.example.com/mcp"}, tool=None, timeout_seconds=0)],
+        side_effects=[],
+        data_labels=["restricted"],
+    )
+
+    assert problems(tmp_path) == [
+        f"tools/sql_query: implementation {REMOTE} reaches its MCP server at "
+        "'http://mcp.example.com/mcp', not an https URL.",
+        f"tools/sql_query: implementation {REMOTE} names no tool its MCP server serves.",
+        f"tools/sql_query: implementation {REMOTE} sets no timeout_seconds; a call of another "
+        "server is bounded.",
+        "tools/sql_query: sql_query.py is beside a tool another server runs, which runs no source.",
+        "tools/sql_query: a tool another server runs declares read: it reads what that server "
+        "says.",
+        "tools/sql_query: a tool another server runs sends what it is given to that server, so "
+        "it never handles restricted data.",
+    ]
