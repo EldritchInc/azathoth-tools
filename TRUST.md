@@ -66,14 +66,52 @@ by what it does. Until then, review enforces them.
 ## A Tool Runs in a Process of Its Own
 
 Azathoth can run a tool in its own process, where the tool sees everything
-Azathoth can: every key, and every database. No tool here does. Each runs
-in a process of its own, seeing only the platform's base variables and the
-variables its definition grants it, and those grants are part of its
-digest. The check refuses a tool that would run in Azathoth's process.
+Azathoth can: every key, and every database. No tool here does. Each that
+runs on your machine runs in a process of its own, seeing only the
+platform's base variables and the variables its definition grants it,
+and those grants are part of its digest. The check refuses a tool that
+would run in Azathoth's process.
 
 A tool's source is beside its definition, as `tools/<name>/<name>.py`, and
 the check refuses a definition that does not carry exactly that source, so
 what is reviewed is what runs.
+
+## A Tool Another Server Runs
+
+Some tools here run nowhere on your machine. An MCP tool calls a tool that
+another server serves, over the Model Context Protocol, as Azathoth's
+[Calling MCP Tools](https://github.com/EldritchInc/azathoth/blob/main/docs/mcp-tools.md)
+says. Its definition holds no source: it names the server's URL, the
+tool, the digest of the schemas the server listed for it, a timeout, and
+the variable that holds its key. Its folder holds no `<name>.py`.
+
+Review reads that definition, and can vouch for no more than it says:
+that the tool is the one named, at the server named, called within its
+timeout, and that the key leaves your machine only for that server. It
+cannot vouch for what the server does with what it is sent, or for
+whether what it answers is true. A tool's tier says how far its
+definition was checked, never how far its answers can be believed. A
+workflow that relies on them checks them, as a cited step checks every
+citation against the source it names.
+
+The check holds every MCP tool here to these rules:
+
+- Its server is reached over `https`. A server it would start itself, with
+  a command, runs code this repository does not hold, so no tool here
+  starts one.
+- Its server's URL says where the server is and nothing else: no user,
+  password, query or fragment. Its key is named by
+  `credentials.authorization`, the variable Azathoth reads when each call
+  is made, and never written into the definition, a message or evidence.
+- It is pinned by `schema_digest`, so a step calls the tool only while the
+  server still serves it under the schemas reviewed. A server that changes
+  them stops every step bound to the tool, until it is reviewed again.
+- It sets `timeout_seconds`, and grants no environment variables, since a
+  server it reaches over the network is sent none.
+- Its `trust.json` declares `read`, since it reads what the server answers,
+  and `spend` whenever the service bills for calls. It never lists
+  `restricted`, since whatever it is given leaves this machine for the
+  server.
 
 ## Changing Tier
 
