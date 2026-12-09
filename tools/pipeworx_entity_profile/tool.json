@@ -1,0 +1,76 @@
+{
+  "definition": {
+    "id": "4d1c49a9-9e86-551c-9478-d00a29171dce",
+    "name": "pipeworx_entity_profile",
+    "description": "Ask Pipeworx for a profile of a company, gathered from several public sources at once: its recent SEC filings, its latest annual fundamentals, its LEI, and what Pipeworx finds of its patents, federal contracts, H-1B filings and news, naming which sources answered, failed or were skipped.",
+    "version": "1.0.0",
+    "input_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "company",
+              "ticker"
+            ],
+            "description": "\"company\" or \"ticker\", both are accepted and behave identically; `value` can be a ticker, CIK, or company name either way. person/place coming soon."
+          },
+          "value": {
+            "type": "string",
+            "description": "Ticker (e.g., \"AAPL\"), zero-padded CIK (e.g., \"0000320193\"), or company name (e.g., \"Moderna\"). A NAME now resolves through the national business registers as well as SEC EDGAR, so a non-US company returns its register identity and record rather than `resolved: false`."
+          },
+          "country": {
+            "type": "string",
+            "description": "OPTIONAL ISO 3166-1 alpha-2 of the business register you mean (\"NO\", \"FI\", \"GB\", \"JP\", \"FR\", \"EE\", \"BR\"). Only affects a NAME lookup, and is often what separates the company you mean from a US namesake. When a name resolves to a register entity with no CIK, the SEC/CIK-keyed sections are reported under `sources_skipped` with reason `not_queried`, they were never asked, which is not the same as having failed."
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ],
+        "examples": [
+          {
+            "type": "company",
+            "value": "AAPL"
+          }
+        ]
+      }
+    },
+    "output_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "implementations": [
+    {
+      "id": "1939d645-304f-5441-9c9a-c4e7d68e3bcd",
+      "tool_id": "4d1c49a9-9e86-551c-9478-d00a29171dce",
+      "tool_version": "1.0.0",
+      "version": "1.0.0",
+      "runtime": "mcp",
+      "timeout_seconds": 60.0,
+      "mcp": {
+        "server": {
+          "url": "https://gateway.pipeworx.io/pipeworx-catalog/mcp"
+        },
+        "tool": "entity_profile",
+        "schema_digest": "6b22a5d7f35574f5ef8414ecce02975c34672a0452e18389d68c2bc189019b82",
+        "credentials": {
+          "authorization": "PIPEWORX_API_KEY"
+        }
+      }
+    }
+  ],
+  "test_cases": []
+}

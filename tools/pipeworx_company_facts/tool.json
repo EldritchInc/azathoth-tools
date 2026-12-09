@@ -1,0 +1,186 @@
+{
+  "definition": {
+    "id": "83bdc39a-07c4-5e77-bc9e-4268c53b7100",
+    "name": "pipeworx_company_facts",
+    "description": "Ask Pipeworx for one financial fact about a US public company, such as its revenue, net income or cash, for a fiscal period it names or the latest one it reported, read from SEC EDGAR's XBRL data with the filing it came from, or a named status saying why there is no such fact.",
+    "version": "1.0.0",
+    "input_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "company": {
+            "type": "string",
+            "description": "Ticker (\"AAPL\"), 10-digit CIK (\"0000320193\"), or company name. A name that matches two filers equally well returns status \"ambiguous\" with both named rather than guessing, pass a ticker or CIK to be certain."
+          },
+          "attribute": {
+            "type": "string",
+            "enum": [
+              "revenue",
+              "net_income",
+              "cash",
+              "gross_profit",
+              "operating_income",
+              "eps_diluted",
+              "capex",
+              "operating_cash_flow",
+              "long_term_debt",
+              "shares_outstanding"
+            ],
+            "description": "Which figure. \"revenue\" = total consolidated revenue; \"net_income\" = net income (loss); \"cash\" = cash and cash equivalents at the period end; \"gross_profit\"; \"operating_income\"; \"eps_diluted\" (diluted EPS, unit USD/shares, never derived or summed); \"capex\" (cash paid for PP&E); \"operating_cash_flow\" (net cash from operating activities); \"long_term_debt\" (the noncurrent balance-sheet line where the filer tags it, else total long-term debt, `fact.measure` says which); \"shares_outstanding\" (dei cover-page common shares, unit \"shares\", as of the COVER DATE rather than the period end)."
+          },
+          "period": {
+            "type": "object",
+            "description": "The reporting period. LEAVE IT OUT when the question names none and asks for the newest (\"recent quarter\", \"latest\", \"last reported\", \"newest\"): the answer states which period it resolved to and whether a newer 8-K earnings release exists. Never work a fiscal year out from today's date: the fiscal calendar is the filer's own, so a guessed year returns a different quarter. Pass it only for a period the question names: {type, fiscal_year, fiscal_quarter} in the filer's own fiscal year, or {end_date}. {latest: true, type: \"annual\"} asks for the latest fiscal year.",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "annual",
+                  "quarterly"
+                ],
+                "description": "\"annual\" = the full fiscal year. \"quarterly\" = ONE discrete quarter, never a year-to-date figure."
+              },
+              "fiscal_year": {
+                "type": "number",
+                "description": "The FILER'S fiscal year, the year the period ends in by their own calendar. Walmart's year ending 2026-01-31 is 2026."
+              },
+              "fiscal_quarter": {
+                "type": "number",
+                "description": "1-4. Required when type is \"quarterly\"; rejected when type is \"annual\"."
+              },
+              "end_date": {
+                "type": "string",
+                "description": "Instead of fiscal_year: a period-END date, YYYY-MM-DD (\"cash as of 2020-12-31\"). Matches the reported period ending that day, or the nearest ending up to 7 days before it (52/53-week filers); response period_match says which. No match is refused with the nearest period ends reported."
+              },
+              "latest": {
+                "type": "boolean",
+                "description": "true = the newest reported period (same as leaving period out). With type \"annual\", the latest fiscal year; with \"quarterly\", the latest quarter. Ignored, and said so, when fiscal_year is also given."
+              }
+            },
+            "required": []
+          },
+          "freshness": {
+            "type": "string",
+            "enum": [
+              "cached",
+              "fresh"
+            ],
+            "description": "cached (default) permits an eligible stored answer; fresh requires an upstream refresh and never silently falls back to stale data."
+          },
+          "max_age": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 3155760000,
+            "description": "Maximum age in seconds of the upstream publication, not our fetch. Older or undated facts are withheld."
+          },
+          "as_of": {
+            "type": "string",
+            "description": "Past ISO timestamp with timezone. Replay the latest answer actually recorded by that instant; no invented history or live fallback."
+          },
+          "restatement": {
+            "type": "string",
+            "enum": [
+              "as_amended",
+              "as_originally_reported"
+            ],
+            "description": "Default \"as_amended\", the latest filed figure for the period, with everything it superseded listed. \"as_originally_reported\" takes the first filing instead."
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "consolidated"
+            ],
+            "description": "Only \"consolidated\" in v1. Segment and product-level figures are XBRL-dimensioned and are not reachable through this contract at any concept."
+          },
+          "exclude_publishers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Publisher ids forbidden for fact retrieval: sec, fmp, alphavantage. Case and surrounding whitespace are normalized; unknown ids are refused. Excluding sec currently leaves no eligible fact source and returns unavailable/sources_excluded with the selection reasons. Identity and fiscal-calendar lookups may still use SEC; no excluded financial concept is fetched."
+          }
+        },
+        "required": [
+          "company",
+          "attribute"
+        ],
+        "examples": [
+          {
+            "company": "AAPL",
+            "attribute": "revenue",
+            "period": {
+              "type": "annual",
+              "fiscal_year": 2023
+            }
+          },
+          {
+            "company": "TSLA",
+            "attribute": "shares_outstanding",
+            "period": {
+              "type": "quarterly",
+              "fiscal_year": 2026,
+              "fiscal_quarter": 2
+            }
+          },
+          {
+            "company": "TSLA",
+            "attribute": "capex",
+            "period": {
+              "type": "quarterly",
+              "fiscal_year": 2026,
+              "fiscal_quarter": 2
+            }
+          },
+          {
+            "company": "TSLA",
+            "attribute": "net_income",
+            "period": {
+              "type": "quarterly",
+              "fiscal_year": 2025,
+              "fiscal_quarter": 4
+            }
+          },
+          {
+            "company": "NVDA",
+            "attribute": "revenue"
+          }
+        ]
+      }
+    },
+    "output_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "implementations": [
+    {
+      "id": "9bb9605c-2e97-5bc5-b72e-a30a61b3b00e",
+      "tool_id": "83bdc39a-07c4-5e77-bc9e-4268c53b7100",
+      "tool_version": "1.0.0",
+      "version": "1.0.0",
+      "runtime": "mcp",
+      "timeout_seconds": 60.0,
+      "mcp": {
+        "server": {
+          "url": "https://gateway.pipeworx.io/pipeworx-catalog/mcp"
+        },
+        "tool": "company_facts",
+        "schema_digest": "d959b96d871cd55e40dcbc8faf3f77533339c106da546dc51a7ca85a4656a8cb",
+        "credentials": {
+          "authorization": "PIPEWORX_API_KEY"
+        }
+      }
+    }
+  ],
+  "test_cases": []
+}
