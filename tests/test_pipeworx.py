@@ -13,18 +13,49 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any, Final
+from uuid import UUID
 
 import mcp_types as types
 import pytest
 from azathoth.citations import CitationStatus, SegmentedText, verify_citation
+from azathoth.context import Context
+from azathoth.inputs import InMemoryContentStore
+from azathoth.prompting import (
+    CITATIONS_RESOURCE_KIND,
+    CitationPolicy,
+    ContextPromptStrategy,
+    PromptInputBinding,
+    PromptOutputFormat,
+    PromptTemplate,
+)
+from azathoth.providers import ModelResponse, Prompt
+from azathoth.strategies import StrategyMetadata
 from azathoth.tools import (
     MCP_TOOL_RUNTIME,
+    ProcessToolExecutor,
+    ToolContentAccess,
     ToolExecutionError,
     ToolImplementation,
+    ToolStrategy,
     mcp_schema_digest,
 )
 from azathoth.tools.mcp_document import MCP_TEXT_OUTPUT_SCHEMA
 from azathoth.tools.mcp_execution import McpConnection, McpToolExecutor
+from azathoth.workflows import (
+    InMemoryRunJournalRepository,
+    WorkflowCandidate,
+    WorkflowCandidateStep,
+    WorkflowConstantValue,
+    WorkflowInputBinding,
+    WorkflowMetadata,
+    WorkflowRetryPolicy,
+    WorkflowRunner,
+    WorkflowStepStatus,
+    WorkflowValueBinding,
+    WorkflowValueReference,
+    journaled_extractions,
+    journaled_initial_context,
+)
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from pydantic import JsonValue
@@ -175,19 +206,28 @@ def call(
     return output
 
 
+def source_of(
+    output: dict[str, JsonValue],
+) -> JsonValue:
+    """Return what a workflow gives segment_json of a tool's output.
+
+    A tool answering in text gives its text, the JSON it holds; one answering
+    with structured content gives that.
+    """
+
+    text = output.get("text")
+
+    return text if set(output) == {"text"} and isinstance(text, str) else output
+
+
 def segmented(
     output: dict[str, JsonValue],
 ) -> SegmentedText:
     """Return a tool's output divided by segment_json, as a workflow divides it."""
 
-    text = output.get("text")
-    inputs: dict[str, JsonValue] = (
-        {"json_text": text}
-        if set(output) == {"text"} and isinstance(text, str)
-        else {"value": output}
+    return SegmentedText.model_validate(
+        run("segment_json", {"source": source_of(output)})["extraction"]
     )
-
-    return SegmentedText.model_validate(run("segment_json", inputs)["extraction"])
 
 
 def segment_holding(
@@ -360,3 +400,183 @@ def test_a_quote_the_answer_does_not_hold_is_not_verified() -> None:
     )
 
     assert check.status == CitationStatus.QUOTE_NOT_FOUND
+
+
+# Citing what each answered, as a workflow does
+
+
+SEGMENT_STEP: Final = UUID("d5000000-0000-4000-8000-000000000001")
+
+CITED_STEP: Final = UUID("d5000000-0000-4000-8000-000000000002")
+
+
+class Citing:
+    """A model that answers with one claim, citing one segment of the answer it was shown."""
+
+    def __init__(
+        self,
+        segment: str,
+        quote: str,
+    ) -> None:
+        self._reply = {
+            "claim": quote,
+            "citation": {"source": "answer", "segment": segment, "quote": quote},
+        }
+
+    async def complete(
+        self,
+        prompt: Prompt,
+    ) -> ModelResponse:
+        """Answer with the claim and its citation."""
+
+        return ModelResponse(
+            text=json.dumps(self._reply),
+            provider="test",
+            model="citing",
+            prompt_tokens=1,
+            completion_tokens=1,
+            total_tokens=2,
+            latency_ms=0,
+            estimated_cost_usd=0.0,
+        )
+
+
+def segment_json_step(
+    source: JsonValue,
+) -> WorkflowCandidateStep:
+    """Return a step running this repository's segment_json over a tool's answer."""
+
+    loaded = document(TOOLS / "segment_json" / "tool.json")
+    (implementation,) = loaded.implementations
+
+    return WorkflowCandidateStep(
+        id=SEGMENT_STEP,
+        strategy=ToolStrategy(
+            metadata=StrategyMetadata(
+                id=loaded.definition.id,
+                name=loaded.definition.name,
+                description=loaded.definition.description,
+                version=loaded.definition.version,
+            ),
+            implementation=implementation,
+            executor=ProcessToolExecutor(),
+        ),
+        inputs=(WorkflowInputBinding(name="source", source=WorkflowConstantValue(value=source)),),
+        outputs=(WorkflowValueBinding(name="answer", path=("extraction",)),),
+    )
+
+
+def cite(
+    tool: str,
+    segment: str,
+    quote: str,
+) -> tuple[dict[str, Any], InMemoryContentStore, list[str]]:
+    """Divide a tool's recorded answer, then cite it; return the check, store and citations kept."""
+
+    journal = InMemoryRunJournalRepository()
+    store = InMemoryContentStore()
+    candidate = WorkflowCandidate(
+        metadata=WorkflowMetadata(
+            id=UUID("d5000000-0000-4000-8000-000000000003"),
+            name="Cite a Pipeworx answer",
+            description="Divide a Pipeworx answer into segments, then cite one.",
+            version="1.0.0",
+        ),
+        steps=(
+            segment_json_step(source_of(call(tool))),
+            WorkflowCandidateStep(
+                id=CITED_STEP,
+                strategy=ContextPromptStrategy(
+                    metadata=StrategyMetadata(
+                        id=UUID("d5000000-0000-4000-8000-000000000004"),
+                        name="claim",
+                        description="Make one claim from the answer, citing it.",
+                        version="1.0.0",
+                    ),
+                    template=PromptTemplate(
+                        text="{answer}\n\nMake one claim, citing the segment that says it.",
+                        bindings=(PromptInputBinding(variable_name="answer", input_name="answer"),),
+                    ),
+                    language_model=Citing(segment, quote),
+                    output_format=PromptOutputFormat.JSON,
+                    citations=CitationPolicy(on_unverified="keep"),
+                ),
+                depends_on=(SEGMENT_STEP,),
+                inputs=(
+                    WorkflowInputBinding(
+                        name="answer",
+                        source=WorkflowValueReference(producer_step_id=SEGMENT_STEP, name="answer"),
+                    ),
+                ),
+                outputs=(WorkflowValueBinding(name="claim"),),
+                retry_policy=WorkflowRetryPolicy(max_attempts=1, initial_delay_seconds=0.0),
+            ),
+        ),
+    )
+    runner = WorkflowRunner(
+        journal=journal,
+        content=ToolContentAccess(
+            store=store,
+            initial_context=lambda run_id: journaled_initial_context(journal, run_id),
+            kept_extractions=lambda run_id: journaled_extractions(journal, run_id),
+        ),
+    )
+    result = asyncio.run(runner.run_recording_failures(candidate, Context()))
+    cited = result.steps[1]
+    execution = cited.execution
+
+    assert cited.status is WorkflowStepStatus.EXECUTED, cited
+    assert execution is not None
+
+    output = execution.output
+
+    assert isinstance(output, dict)
+
+    check = output["citation"]
+
+    assert isinstance(check, dict)
+
+    kept = [
+        resource.identifier
+        for resource in execution.resources
+        if resource.kind == CITATIONS_RESOURCE_KIND
+    ]
+
+    return check, store, kept
+
+
+CITED: Final = (
+    ("company_facts", "fact.value: 478834000000", "478834000000"),
+    ("company_facts", "fact.source.accession: 0000320193-26-000026", "0000320193-26-000026"),
+    (
+        "entity_profile",
+        "resources.edgar_filings: pipeworx://edgar/company/0000320193/filings",
+        "pipeworx://edgar/company/0000320193/filings",
+    ),
+    ("recent_changes", "since_date: 2026-11-09", "2026-11-09"),
+)
+"""Claims a model might make from each recorded answer: the segment it cites, and its quote."""
+
+
+@pytest.mark.parametrize(("tool", "line", "quote"), CITED)
+def test_azathoth_checks_a_citation_of_each_answer_and_keeps_it(
+    tool: str,
+    line: str,
+    quote: str,
+) -> None:
+    segment = segment_holding(segmented(call(tool)), line)
+
+    check, store, kept = cite(tool, segment, quote)
+
+    assert check["status"] == "verified"
+    assert check["anchor"]["selectors"][0]["exact"] == quote
+    assert len(kept) == 1
+    assert store.contains(kept[0])
+
+
+def test_azathoth_keeps_a_wrong_figure_as_unverified() -> None:
+    segment = segment_holding(segmented(call("company_facts")), "fact.value: 478834000000")
+
+    check, _, _ = cite("company_facts", segment, "500000000000")
+
+    assert check["status"] == "quote_not_found"
