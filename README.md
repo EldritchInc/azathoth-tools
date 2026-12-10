@@ -46,6 +46,7 @@ says what that means.
 | [`pipeworx_company_facts`](tools/pipeworx_company_facts/README.md) | Ask Pipeworx for one financial fact about a US public company, from SEC filings, with the filing it came from | `read`, `spend` |
 | [`pipeworx_entity_profile`](tools/pipeworx_entity_profile/README.md) | Ask Pipeworx for a company's profile from several public sources, naming which answered | `read`, `spend` |
 | [`pipeworx_recent_changes`](tools/pipeworx_recent_changes/README.md) | Ask Pipeworx for a company's new SEC filings and news since a date | `read`, `spend` |
+| [`publish_brief`](tools/publish_brief/README.md) | Publish only the claims of a cited draft whose citations verified and a judge supported, with every rejected claim and why | none |
 | [`segment_json`](tools/segment_json/README.md) | Divide a JSON value, such as an MCP tool's answer, into citable segments, one per leaf | none |
 | [`web_fetch`](tools/web_fetch/README.md) | Read one web page as text in citable segments, with its links | `read` |
 | [`web_search`](tools/web_search/README.md) | Search the web with Brave Search, and return the pages found, ranked | `read`, `spend` |

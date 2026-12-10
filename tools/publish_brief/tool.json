@@ -1,0 +1,118 @@
+{
+  "definition": {
+    "id": "d6000000-0000-4000-8000-000000000001",
+    "name": "publish_brief",
+    "description": "Publish only the claims of a cited draft that both hold up: every citation verified by Azathoth and exactly one 'supported' verdict from a judge. Write them as a Markdown brief with numbered sources and the digests of what was cited, and list every rejected claim with who rejected it and why.",
+    "version": "1.0.0",
+    "input_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "claims": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "citations": {
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "text"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "title",
+              "claims"
+            ]
+          },
+          "verdicts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "claim": {
+                  "type": "string"
+                },
+                "verdict": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "claim"
+              ]
+            }
+          }
+        },
+        "required": [
+          "draft",
+          "verdicts"
+        ]
+      }
+    },
+    "output_schema": {
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "brief": {
+            "type": "string"
+          },
+          "published": {
+            "type": "array"
+          },
+          "rejected": {
+            "type": "array"
+          },
+          "sources": {
+            "type": "array"
+          },
+          "counts": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "brief",
+          "published",
+          "rejected",
+          "sources",
+          "counts"
+        ]
+      }
+    }
+  },
+  "implementations": [
+    {
+      "id": "d6000000-0000-4000-8000-000000000011",
+      "tool_id": "d6000000-0000-4000-8000-000000000001",
+      "tool_version": "1.0.0",
+      "version": "1.0.0",
+      "runtime": "process",
+      "entrypoint": "run",
+      "command": [
+        "python"
+      ],
+      "timeout_seconds": 60.0,
+      "environment": [],
+      "source": "\"\"\"Publish only the claims of a cited draft that its citations and a judge both support.\n\nA cited step's draft names its claims, each with citations Azathoth has\nalready checked against the sources it cites, with no model involved: each\ncitation carries its `status`, and an `anchor` saying where its quote is\nwhen it was found. A judge, a step of its own, says of each claim whether\nwhat it cites supports it. This tool decides nothing a model could sway: it\nkeeps a claim only when the claim cites at least one source, every citation\nit makes verified, and the judge gave it exactly one verdict, `supported`.\n\nEvery other claim is rejected, naming who rejected it and why:\n\n- `citation`: it cites nothing, or a citation was never checked, or its\n  quote is not in the segment it names;\n- `not judged`: the judge said nothing of it;\n- `judged twice`: the judge gave it more than one verdict;\n- `judge`: the judge did not say it was supported, in the judge's words.\n\nA verdict naming no claim of the draft is counted, not dropped.\n\nThe kept claims are written as a brief in Markdown, each followed by the\nnumbers of the sources it cites, then the sources: the source's name, the\nsegment, the quote, and the digest of what was cited. The tool uses\nPython's standard library only, and computes its output from its inputs\nalone. A draft or verdicts it cannot read exit with status 2; errors are\nwritten as UTF-8, whatever the platform's encoding.\n\"\"\"\n\nimport json\nimport sys\nfrom dataclasses import dataclass\nfrom typing import Final\n\nNAME: Final = \"publish_brief\"\n\nVERIFIED: Final = (\"verified\", \"verified_normalized\")\n\"\"\"The statuses Azathoth gives a citation whose quote it found.\"\"\"\n\nSUPPORTED: Final = \"supported\"\n\nCITATION: Final = \"citation\"\nNOT_JUDGED: Final = \"not judged\"\nJUDGED_TWICE: Final = \"judged twice\"\nJUDGE: Final = \"judge\"\n\nDIGEST_SHOWN: Final = 12\n\"\"\"How many characters of a source's digest the brief shows; the output keeps it whole.\"\"\"\n\n\nclass Failure(Exception):\n    \"\"\"A problem with the tool's inputs, to report on stderr with the status to exit with.\"\"\"\n\n    def __init__(\n        self,\n        status: int,\n        message: str,\n    ) -> None:\n        super().__init__(message)\n        self.status = status\n        self.message = message\n\n\n@dataclass(frozen=True)\nclass Claim:\n    \"\"\"One claim of the draft: its ID, its text, and its citations as Azathoth checked them.\"\"\"\n\n    id: str\n    text: str\n    citations: tuple[object, ...]\n\n\ndef claims_of(\n    draft: object,\n) -> tuple[str, tuple[Claim, ...]]:\n    \"\"\"Return a draft's title and claims.\n\n    Raises:\n        Failure: The draft is not an object with a title and a list of\n            claims, each with a unique ID, its text and a list of citations.\n    \"\"\"\n\n    if not isinstance(draft, dict):\n        raise Failure(2, f\"{NAME} needs 'draft' to be an object with 'title' and 'claims'.\")\n\n    title = draft.get(\"title\")\n    listed = draft.get(\"claims\")\n\n    if not isinstance(title, str) or not title.strip():\n        raise Failure(2, f\"{NAME} needs the draft's 'title' to be a string, not empty.\")\n\n    if not isinstance(listed, list):\n        raise Failure(2, f\"{NAME} needs the draft's 'claims' to be a list.\")\n\n    claims: list[Claim] = []\n    seen: set[str] = set()\n\n    for index, entry in enumerate(listed):\n        if not isinstance(entry, dict):\n            raise Failure(2, f\"{NAME} needs claim {index} to be an object.\")\n\n        identifier = entry.get(\"id\")\n        text = entry.get(\"text\")\n        citations = entry.get(\"citations\", [])\n\n        if not isinstance(identifier, str) or not identifier:\n            raise Failure(2, f\"{NAME} needs claim {index} to have an 'id' that is a string.\")\n\n        if identifier in seen:\n            raise Failure(2, f\"{NAME} found two claims with the id {identifier!r}.\")\n\n        if not isinstance(text, str) or not text.strip():\n            raise Failure(2, f\"{NAME} needs claim {identifier!r} to have its 'text'.\")\n\n        if not isinstance(citations, list):\n            raise Failure(2, f\"{NAME} needs claim {identifier!r}'s 'citations' to be a list.\")\n\n        seen.add(identifier)\n        claims.append(Claim(id=identifier, text=text.strip(), citations=tuple(citations)))\n\n    return title.strip(), tuple(claims)\n\n\ndef verdicts_of(\n    verdicts: object,\n) -> list[dict[str, object]]:\n    \"\"\"Return the judge's verdicts.\n\n    Raises:\n        Failure: They are not a list of objects, each naming its claim.\n    \"\"\"\n\n    if not isinstance(verdicts, list):\n        raise Failure(2, f\"{NAME} needs 'verdicts' to be a list.\")\n\n    for index, verdict in enumerate(verdicts):\n        if not isinstance(verdict, dict) or not isinstance(verdict.get(\"claim\"), str):\n            raise Failure(2, f\"{NAME} needs verdict {index} to be an object naming its 'claim'.\")\n\n    return [dict(verdict) for verdict in verdicts]\n\n\ndef citation_problem(\n    claim: Claim,\n) -> str | None:\n    \"\"\"Return why a claim's citations do not hold it up, or None when they do.\"\"\"\n\n    if not claim.citations:\n        return \"it cites nothing.\"\n\n    for citation in claim.citations:\n        if not isinstance(citation, dict) or \"status\" not in citation:\n            return \"a citation was never checked: it is not a source, segment and quote.\"\n\n        status = citation[\"status\"]\n\n        if status not in VERIFIED:\n            source = citation.get(\"source\")\n            segment = citation.get(\"segment\")\n            quote = citation.get(\"quote\")\n\n            return f\"its quote {quote!r} of {source} {segment} was not found there ({status}).\"\n\n    return None\n\n\ndef rejection(\n    claim: Claim,\n    verdicts: list[dict[str, object]],\n) -> tuple[str, str] | None:\n    \"\"\"Return who rejects a claim and why, or None when it is published.\"\"\"\n\n    problem = citation_problem(claim)\n\n    if problem is not None:\n        return CITATION, problem\n\n    if not verdicts:\n        return NOT_JUDGED, \"the judge gave no verdict on it.\"\n\n    if len(verdicts) > 1:\n        return JUDGED_TWICE, f\"the judge gave it {len(verdicts)} verdicts.\"\n\n    (verdict,) = verdicts\n\n    said = verdict.get(\"verdict\")\n\n    if said != SUPPORTED:\n        reason = verdict.get(\"reason\")\n        named = said if isinstance(said, str) and said.strip() else \"no verdict\"\n        why = reason.strip() if isinstance(reason, str) and reason.strip() else \"it gave no reason\"\n\n        return JUDGE, f\"{named}: {why}\"\n\n    return None\n\n\ndef source_key(\n    citation: dict[str, object],\n) -> tuple[str, str, str]:\n    \"\"\"Return what makes two citations the same source: its name, segment and quote.\"\"\"\n\n    return (str(citation.get(\"source\")), str(citation.get(\"segment\")), str(citation.get(\"quote\")))\n\n\ndef digest_of(\n    citation: dict[str, object],\n) -> str | None:\n    \"\"\"Return the digest of what a citation quotes, as its anchor names it.\"\"\"\n\n    anchor = citation.get(\"anchor\")\n    digest = anchor.get(\"digest\") if isinstance(anchor, dict) else None\n\n    return digest if isinstance(digest, str) else None\n\n\ndef publish(\n    inputs: object,\n) -> dict[str, object]:\n    \"\"\"Return the tool's output for its inputs.\"\"\"\n\n    if not isinstance(inputs, dict):\n        raise Failure(2, f\"{NAME} needs its inputs as a JSON object.\")\n\n    title, claims = claims_of(inputs.get(\"draft\"))\n    verdicts = verdicts_of(inputs.get(\"verdicts\"))\n    ids = {claim.id for claim in claims}\n    by_claim: dict[str, list[dict[str, object]]] = {}\n\n    for verdict in verdicts:\n        by_claim.setdefault(str(verdict[\"claim\"]), []).append(verdict)\n\n    numbers: dict[tuple[str, str, str], int] = {}\n    sources: list[dict[str, object]] = []\n    shown: list[tuple[int, str, str, str, str | None]] = []\n    published: list[dict[str, object]] = []\n    lines: list[tuple[str, list[int]]] = []\n    rejected: list[dict[str, object]] = []\n\n    for claim in claims:\n        refused = rejection(claim, by_claim.get(claim.id, []))\n\n        if refused is not None:\n            by, reason = refused\n            rejected.append({\"id\": claim.id, \"text\": claim.text, \"by\": by, \"reason\": reason})\n            continue\n\n        cited: list[int] = []\n\n        for citation in claim.citations:\n            if not isinstance(citation, dict):\n                continue\n\n            key = source_key(citation)\n\n            if key not in numbers:\n                numbers[key] = len(numbers) + 1\n                digest = digest_of(citation)\n                shown.append((numbers[key], *key, digest))\n                sources.append(\n                    {\n                        \"number\": numbers[key],\n                        \"source\": key[0],\n                        \"segment\": key[1],\n                        \"quote\": key[2],\n                        \"digest\": digest,\n                    }\n                )\n\n            if numbers[key] not in cited:\n                cited.append(numbers[key])\n\n        published.append({\"id\": claim.id, \"text\": claim.text, \"sources\": cited})\n        lines.append((claim.text, cited))\n\n    return {\n        \"brief\": brief(title, lines, shown),\n        \"published\": published,\n        \"rejected\": rejected,\n        \"sources\": sources,\n        \"counts\": {\n            \"claims\": len(claims),\n            \"published\": len(published),\n            \"rejected\": len(rejected),\n            \"unmatched_verdicts\": sum(\n                len(listed) for claim, listed in by_claim.items() if claim not in ids\n            ),\n        },\n    }\n\n\ndef brief(\n    title: str,\n    claims: list[tuple[str, list[int]]],\n    sources: list[tuple[int, str, str, str, str | None]],\n) -> str:\n    \"\"\"Return the published claims as Markdown, each followed by the sources it cites.\"\"\"\n\n    lines = [f\"# {title}\", \"\"]\n\n    if not claims:\n        lines.append(\"No claim in the draft was supported by what it cites.\")\n\n        return \"\\n\".join(lines) + \"\\n\"\n\n    for text, cited in claims:\n        lines.append(f\"- {text} \" + \"\".join(f\"[{number}]\" for number in cited))\n\n    lines += [\"\", \"## Sources\", \"\"]\n\n    for number, source, segment, quote, digest in sources:\n        named = f\", sha256:{digest[:DIGEST_SHOWN]}\" if digest is not None else \"\"\n        lines.append(\n            f\"{number}. `{source}` {segment}: {json.dumps(quote, ensure_ascii=False)}{named}\"\n        )\n\n    return \"\\n\".join(lines) + \"\\n\"\n\n\ndef main() -> None:\n    \"\"\"Publish what the tool's inputs support, and print it.\"\"\"\n\n    try:\n        try:\n            inputs = json.load(sys.stdin)\n        except json.JSONDecodeError as error:\n            raise Failure(2, f\"{NAME} needs its inputs as a JSON object: {error}.\") from error\n\n        output = publish(inputs)\n    except Failure as failure:\n        sys.stderr.buffer.write(failure.message.encode(\"utf-8\"))\n        sys.stderr.flush()\n        sys.exit(failure.status)\n\n    json.dump(output, sys.stdout)\n\n\nif __name__ == \"__main__\":\n    main()\n"
+    }
+  ],
+  "test_cases": []
+}
