@@ -54,7 +54,7 @@ def test_every_gate_runs_with_the_settings_azathoth_uses() -> None:
 
     requirements = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8").split()
 
-    assert requirements == ["azathoth-ai[documents,mcp,worker]", "mypy", "pytest", "ruff"]
+    assert requirements == ["azathoth-ai[documents,mcp,worker]>=1.7.3", "mypy", "pytest", "ruff"]
 
 
 def test_contributing_says_how_a_tools_source_reaches_its_definition() -> None:

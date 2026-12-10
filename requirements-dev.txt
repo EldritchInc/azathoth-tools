@@ -1,4 +1,4 @@
-azathoth-ai[documents,mcp,worker]
+azathoth-ai[documents,mcp,worker]>=1.7.3
 mypy
 pytest
 ruff

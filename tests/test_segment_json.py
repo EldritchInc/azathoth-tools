@@ -2,18 +2,45 @@
 
 Each test runs the tool as Azathoth runs it, and reads what it returns as
 Azathoth's own segmented text, so a citation Azathoth checks against one of
-its segments is checked against exactly what these tests see.
+its segments is checked against exactly what these tests see. The last run
+it through Azathoth's own tool strategy, with a content store, as a workflow
+step does, so Azathoth keeps the value and its extraction (ADR 0168).
 """
 
+import asyncio
 import hashlib
 import json
+from uuid import UUID
 
 import pytest
-from azathoth.citations import CitationStatus, SegmentedText, verify_citation
-from azathoth.tools import ToolExecutionError
+from azathoth.citations import (
+    CitationStatus,
+    ExtractionHandle,
+    SegmentedText,
+    extraction_handle_from_value,
+    verify_citation,
+)
+from azathoth.context import (
+    Context,
+    ContextEvent,
+    LineageRun,
+    LineageStep,
+    StepLineage,
+    running_step,
+)
+from azathoth.inputs import InMemoryContentStore
+from azathoth.strategies import StrategyMetadata, StrategyOutcome
+from azathoth.tools import (
+    EXTRACTION_RESOURCE_KIND,
+    ProcessToolExecutor,
+    ToolContentAccess,
+    ToolExecutionError,
+    ToolStrategy,
+    providing_tool_content,
+)
 from pydantic import JsonValue
 
-from tests.harness import run
+from tests.harness import TOOLS, document, run
 
 FILING: dict[str, JsonValue] = {
     "company": {"name": "Acme Corporation", "cik": "0000123456"},
@@ -83,7 +110,7 @@ def canonical_digest(
 
 
 def test_each_leaf_is_one_segment_named_by_its_path_in_sorted_order() -> None:
-    output = divide(value=FILING)
+    output = divide(source=FILING)
     extraction = extraction_of(output)
 
     assert texts(output) == list(LEAVES)
@@ -93,10 +120,10 @@ def test_each_leaf_is_one_segment_named_by_its_path_in_sorted_order() -> None:
 
 
 def test_the_extraction_names_the_tool_its_version_and_what_it_divided() -> None:
-    output = divide(value=FILING)
+    output = divide(source=FILING)
     extraction = extraction_of(output)
 
-    assert (extraction.tool, extraction.version) == ("segment_json", "1.0.0")
+    assert (extraction.tool, extraction.version) == ("segment_json", "1.1.0")
     assert extraction.media_type == "application/json"
     assert output["digest"] == extraction.source_digest == canonical_digest(FILING)
 
@@ -104,12 +131,12 @@ def test_the_extraction_names_the_tool_its_version_and_what_it_divided() -> None
 def test_the_same_value_is_divided_the_same_way_whatever_order_its_keys_came_in() -> None:
     reordered = dict(reversed(list(FILING.items())))
 
-    assert divide(value=reordered) == divide(value=FILING)
+    assert divide(source=reordered) == divide(source=FILING)
 
 
 def test_a_string_is_written_as_it_is_and_every_other_leaf_as_json() -> None:
     output = divide(
-        value={
+        source={
             "quoted": 'She said "yes"',
             "ratio": 0.25,
             "big": 1e21,
@@ -132,26 +159,26 @@ def test_a_string_is_written_as_it_is_and_every_other_leaf_as_json() -> None:
 
 
 def test_a_key_that_is_not_an_identifier_is_written_in_brackets() -> None:
-    output = divide(value={"a.b": 1, "": 2, "名前": 3, "_ok9": 4, "9lives": 5})
+    output = divide(source={"a.b": 1, "": 2, "名前": 3, "_ok9": 4, "9lives": 5})
 
     assert texts(output) == ['[""]: 2', '["9lives"]: 5', "_ok9: 4", '["a.b"]: 1', '["名前"]: 3']
 
 
 def test_a_leaf_at_the_root_is_its_value_alone() -> None:
-    assert texts(divide(value="hello")) == ["hello"]
-    assert texts(divide(value=42)) == ["42"]
-    assert texts(divide(value=None)) == ["null"]
-    assert texts(divide(value={})) == ["{}"]
-    assert texts(divide(value=[])) == ["[]"]
-    assert texts(divide(value=[["a"]])) == ["[0][0]: a"]
+    assert texts(divide(source='"hello"')) == ["hello"]
+    assert texts(divide(source=42)) == ["42"]
+    assert texts(divide(source=None)) == ["null"]
+    assert texts(divide(source={})) == ["{}"]
+    assert texts(divide(source=[])) == ["[]"]
+    assert texts(divide(source=[["a"]])) == ["[0][0]: a"]
 
 
 def test_an_empty_string_at_the_root_is_written_so_no_segment_is_empty() -> None:
-    assert texts(divide(value="")) == ['""']
+    assert texts(divide(source='""')) == ['""']
 
 
 def test_the_text_is_in_nfc_and_every_segment_lies_where_it_says() -> None:
-    output = divide(value={"cafe": "Café", "list": ["é", "plain"]})
+    output = divide(source={"cafe": "Café", "list": ["é", "plain"]})
     extraction = extraction_of(output)
 
     assert texts(output) == ["cafe: Café", "list[0]: é", "list[1]: plain"]
@@ -166,27 +193,27 @@ def test_a_deeply_nested_value_is_divided_without_recursing() -> None:
     for _ in range(400):
         value = [value]
 
-    assert texts(divide(value=value)) == ["[0]" * 400 + ": bottom"]
+    assert texts(divide(source=value)) == ["[0]" * 400 + ": bottom"]
 
 
-# A value given as JSON text
+# A string holding JSON
 
 
-def test_json_text_is_divided_as_its_value_and_digested_as_given() -> None:
+def test_a_string_is_divided_as_the_json_it_holds_and_digested_as_given() -> None:
     text = json.dumps(FILING, indent=2)
-    output = divide(json_text=text)
+    output = divide(source=text)
 
     assert texts(output) == list(LEAVES)
     assert output["digest"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
     assert extraction_of(output).source_digest == output["digest"]
 
 
-def test_json_text_nested_too_deeply_to_read_fails_with_status_2() -> None:
+def test_a_string_nested_too_deeply_to_read_fails_with_status_2() -> None:
     with pytest.raises(ToolExecutionError) as raised:
-        divide(json_text="[" * 200000 + "]" * 200000)
+        divide(source="[" * 200000 + "]" * 200000)
 
     assert str(raised.value).endswith(
-        "exited with status 2: segment_json found 'json_text' nested too deeply to read."
+        "exited with status 2: segment_json found 'source' nested too deeply to read."
     )
 
 
@@ -194,7 +221,7 @@ def test_json_text_nested_too_deeply_to_read_fails_with_status_2() -> None:
 
 
 def test_a_quote_copied_from_a_segment_verifies_against_it() -> None:
-    extraction = extraction_of(divide(value=FILING))
+    extraction = extraction_of(divide(source=FILING))
 
     check = verify_citation(extraction, segment_id="s3", quote="Acme Corporation")
 
@@ -202,7 +229,7 @@ def test_a_quote_copied_from_a_segment_verifies_against_it() -> None:
 
 
 def test_a_quote_the_segment_does_not_hold_is_not_verified() -> None:
-    extraction = extraction_of(divide(value=FILING))
+    extraction = extraction_of(divide(source=FILING))
 
     check = verify_citation(extraction, segment_id="s3", quote="Acme Holdings")
 
@@ -213,14 +240,14 @@ def test_a_quote_the_segment_does_not_hold_is_not_verified() -> None:
 
 
 def test_a_value_with_exactly_max_segments_leaves_is_divided() -> None:
-    output = divide(value=list(range(5)), settings={"max_segments": 5})
+    output = divide(source=list(range(5)), settings={"max_segments": 5})
 
     assert output["count"] == 5
 
 
 def test_a_value_with_more_leaves_than_max_segments_fails_with_status_2() -> None:
     with pytest.raises(ToolExecutionError) as raised:
-        divide(value=list(range(6)), settings={"max_segments": 5})
+        divide(source=list(range(6)), settings={"max_segments": 5})
 
     assert str(raised.value).endswith(
         "exited with status 2: segment_json found more than its max_segments of 5 leaves."
@@ -233,28 +260,27 @@ def test_a_value_with_more_leaves_than_max_segments_fails_with_status_2() -> Non
 @pytest.mark.parametrize(
     ("inputs", "message"),
     [
-        ({}, "segment_json needs exactly one of 'value' and 'json_text'."),
+        ({}, "segment_json needs 'source': a JSON value, or a string holding JSON."),
         (
-            {"value": 1, "json_text": "1"},
-            "segment_json needs exactly one of 'value' and 'json_text'.",
+            {"value": 1},
+            "segment_json needs 'source': a JSON value, or a string holding JSON.",
         ),
-        ({"json_text": 1}, "segment_json needs 'json_text' to be a string."),
-        ({"json_text": "NaN"}, "segment_json needs 'json_text' to hold JSON; NaN is not JSON."),
+        ({"source": "NaN"}, "segment_json needs a string 'source' to hold JSON; NaN is not JSON."),
         (
-            {"json_text": "[1, Infinity]"},
-            "segment_json needs 'json_text' to hold JSON; Infinity is not JSON.",
+            {"source": "[1, Infinity]"},
+            "segment_json needs a string 'source' to hold JSON; Infinity is not JSON.",
         ),
-        ({"value": 1, "settings": []}, "segment_json needs 'settings' to be an object."),
+        ({"source": 1, "settings": []}, "segment_json needs 'settings' to be an object."),
         (
-            {"value": 1, "settings": {"max_segments": 0}},
+            {"source": 1, "settings": {"max_segments": 0}},
             "segment_json needs 'max_segments' to be a whole number from 1 to 20000.",
         ),
         (
-            {"value": 1, "settings": {"max_segments": True}},
+            {"source": 1, "settings": {"max_segments": True}},
             "segment_json needs 'max_segments' to be a whole number from 1 to 20000.",
         ),
         (
-            {"value": 1, "settings": {"max_segments": 20001}},
+            {"source": 1, "settings": {"max_segments": 20001}},
             "segment_json needs 'max_segments' to be a whole number from 1 to 20000.",
         ),
     ],
@@ -269,10 +295,126 @@ def test_inputs_it_cannot_use_fail_with_status_2(
     assert str(raised.value).endswith(f"exited with status 2: {message}")
 
 
-def test_json_text_that_is_not_json_fails_with_status_2() -> None:
+def test_a_string_that_is_not_json_fails_with_status_2() -> None:
     with pytest.raises(ToolExecutionError) as raised:
-        divide(json_text="{not json")
+        divide(source="{not json")
 
-    assert "exited with status 2: segment_json needs 'json_text' to hold JSON: " in str(
+    assert "exited with status 2: segment_json needs a string 'source' to hold JSON: " in str(
         raised.value
     )
+
+
+# Kept by Azathoth
+
+
+DEFINITION = TOOLS / "segment_json" / "tool.json"
+
+WORKFLOW_ID = UUID("d4000000-0000-4000-8000-000000000101")
+
+RUN_ID = UUID("d4000000-0000-4000-8000-000000000102")
+
+STEP_ID = UUID("d4000000-0000-4000-8000-000000000103")
+
+
+def kept_by_azathoth(
+    source: JsonValue,
+    store: InMemoryContentStore,
+) -> StrategyOutcome:
+    """Run segment_json as a workflow step does, with a content store; return what it did."""
+
+    loaded = document(DEFINITION)
+    (implementation,) = loaded.implementations
+    strategy = ToolStrategy(
+        metadata=StrategyMetadata(
+            id=loaded.definition.id,
+            name=loaded.definition.name,
+            description=loaded.definition.description,
+            version=loaded.definition.version,
+        ),
+        implementation=implementation,
+        executor=ProcessToolExecutor(),
+    )
+    step = StepLineage(
+        step=LineageStep(workflow_id=WORKFLOW_ID, run_id=RUN_ID, step_id=STEP_ID, attempt=1),
+        depth=0,
+        root=LineageRun(workflow_id=WORKFLOW_ID, run_id=RUN_ID),
+    )
+    context = Context(
+        events=(
+            ContextEvent(
+                event_type="workflow.input.bound",
+                payload={"name": "source", "value": source},
+                producer="workflow-runner",
+            ),
+        )
+    )
+
+    async def execute() -> StrategyOutcome:
+        with (
+            running_step(step),
+            providing_tool_content(
+                ToolContentAccess(store=store, initial_context=lambda run_id: None)
+            ),
+        ):
+            return await strategy.run(context)
+
+    return asyncio.run(execute())
+
+
+def kept_extraction(
+    outcome: StrategyOutcome,
+    store: InMemoryContentStore,
+) -> SegmentedText:
+    """Return the extraction the handle in an outcome names, from the store."""
+
+    assert isinstance(outcome.output, dict)
+
+    handle = extraction_handle_from_value(outcome.output["extraction"])
+
+    assert isinstance(handle, ExtractionHandle)
+
+    found = SegmentedText.load(store, handle.digest)
+
+    assert found is not None
+
+    return found
+
+
+def test_its_definition_names_the_input_it_extracts_from() -> None:
+    (implementation,) = document(DEFINITION).implementations
+
+    assert implementation.extraction_source == "source"
+    assert implementation.extraction_output == "extraction"
+
+
+def test_azathoth_keeps_a_value_and_its_extraction() -> None:
+    store = InMemoryContentStore()
+    outcome = kept_by_azathoth(FILING, store)
+    extraction = kept_extraction(outcome, store)
+    written = json.dumps(FILING, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+    assert [extraction.segment_text(each) for each in extraction.segments] == list(LEAVES)
+    assert store.get(extraction.source_digest) == written.encode("utf-8")
+    assert isinstance(outcome.output, dict)
+    assert outcome.output["digest"] == extraction.source_digest
+
+
+def test_azathoth_keeps_a_string_as_its_bytes() -> None:
+    store = InMemoryContentStore()
+    text = json.dumps(FILING, indent=2)
+
+    extraction = kept_extraction(kept_by_azathoth(text, store), store)
+
+    assert store.get(extraction.source_digest) == text.encode("utf-8")
+    assert [extraction.segment_text(each) for each in extraction.segments] == list(LEAVES)
+
+
+def test_azathoth_records_the_input_an_extraction_was_of() -> None:
+    store = InMemoryContentStore()
+    outcome = kept_by_azathoth(FILING, store)
+
+    (record,) = (each for each in outcome.resources if each.kind == EXTRACTION_RESOURCE_KIND)
+
+    assert record.attributes["source_input"] == "source"
+    assert record.attributes["tool"] == "segment_json"
+    assert record.attributes["segments"] == len(LEAVES)
