@@ -44,6 +44,7 @@ says what that means.
 | --- | --- | --- |
 | [`document_search`](tools/document_search/README.md) | Find the passages of a folder's or S3 prefix's documents that best answer a query | `read` |
 | [`pipeworx_company_facts`](tools/pipeworx_company_facts/README.md) | Ask Pipeworx for one financial fact about a US public company, from SEC filings, with the filing it came from | `read`, `spend` |
+| [`pipeworx_fred_get_series`](tools/pipeworx_fred_get_series/README.md) | Ask Pipeworx for a FRED economic time series, such as consumer prices, with its units and newest values | `read`, `spend` |
 | [`pipeworx_entity_profile`](tools/pipeworx_entity_profile/README.md) | Ask Pipeworx for a company's profile from several public sources, naming which answered | `read`, `spend` |
 | [`pipeworx_recent_changes`](tools/pipeworx_recent_changes/README.md) | Ask Pipeworx for a company's new SEC filings and news since a date | `read`, `spend` |
 | [`publish_brief`](tools/publish_brief/README.md) | Publish only the claims of a cited draft whose citations verified and a judge supported, with every rejected claim and why | none |
