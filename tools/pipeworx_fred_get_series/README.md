@@ -77,9 +77,9 @@ the call recorded in `tests/fixtures/pipeworx/fred_get_series.json`:
   "observation_start": "1947-01-01",
   "observation_end": "2026-11-01",
   "observations": [
-    {"date": "2026-11-01", "value": "337.196"},
-    {"date": "2026-10-01", "value": "337.476"},
-    {"date": "2025-10-01", "value": null}
+    {"date": "2026-11-01", "value": "337.196", "value_numeric": 337.196},
+    {"date": "2026-10-01", "value": "337.476", "value_numeric": 337.476},
+    {"date": "2025-10-01", "value": null, "value_numeric": null}
   ],
   "note": "Showing the 15 most recent of 959 observations (newest first); raise `limit` for more.",
   "vintage_basis": "latest revised values as of 2026-12-10; ..."
@@ -92,7 +92,8 @@ the call recorded in `tests/fixtures/pipeworx/fred_get_series.json`:
 - `observations` holds each value with its date, newest first unless
   `observation_order` says otherwise. A value is a string, as FRED gives it,
   or null for a date FRED has none for, never a zero: the recorded answer has
-  no value for October 2025.
+  no value for October 2025. `value_numeric` is the same value as a number,
+  and null whenever `value` is.
 - `count` is how many values FRED holds for the window, and `returned` how
   many are in `observations`; `truncated` is true when fewer were returned,
   and `note` says so.
@@ -114,7 +115,7 @@ carries it; Azathoth 1.7 does not check an answer against it.
 ```json
 {
   "specification": {
-    "requirement": {"name": "pipeworx_fred_get_series", "version": "1.0.0", "runtime": "mcp"}
+    "requirement": {"name": "pipeworx_fred_get_series", "version": "1.0.1", "runtime": "mcp"}
   },
   "inputs": [
     {"name": "series_id", "source": {"value": "CPIAUCSL"}},
@@ -139,6 +140,16 @@ inputs again, and review it:
 ```bash
 azathoth tool from-mcp --tool fred_get_series --url https://gateway.pipeworx.io/fred/mcp --authorization PIPEWORX_API_KEY --timeout-seconds 60
 ```
+
+## Changes
+
+- **1.0.1**, December 14, 2026. Pipeworx added `value_numeric` to each
+  observation, an optional number beside `value`, and changed nothing else.
+  Its listing no longer matched the schemas 1.0.0 was pinned to, so
+  Azathoth refused to call it, and every step bound to 1.0.0 stopped. 1.0.1
+  is pinned to the new listing, after review, and its answer was recorded
+  again under that pin. A workflow moves to it by naming version 1.0.1.
+- **1.0.0**, December 11, 2026. The first version.
 
 ## Its Dependencies
 

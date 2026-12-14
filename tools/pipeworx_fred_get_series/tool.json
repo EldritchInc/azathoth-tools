@@ -3,7 +3,7 @@
     "id": "3403f4d9-db6d-595d-b139-c3236ea05767",
     "name": "pipeworx_fred_get_series",
     "description": "Ask Pipeworx for a FRED time series, such as consumer prices (CPIAUCSL) or the unemployment rate (UNRATE), by its series ID: its newest values with their dates, newest first, with the series' title, units and frequency, and how many values FRED holds. A month FRED has no value for is null, never a zero. Values are FRED's latest revision unless as_of names a past publication date.",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "input_schema": {
       "json_schema": {
         "type": "object",
@@ -162,6 +162,13 @@
                     "null"
                   ],
                   "description": "Numeric value or null if missing"
+                },
+                "value_numeric": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Numeric twin of value. null when value is null (FRED missing, \".\")."
                 }
               },
               "required": [
@@ -225,8 +232,8 @@
     {
       "id": "9b98a887-38c4-574c-a6c6-55c9c0a090df",
       "tool_id": "3403f4d9-db6d-595d-b139-c3236ea05767",
-      "tool_version": "1.0.0",
-      "version": "1.0.0",
+      "tool_version": "1.0.1",
+      "version": "1.0.1",
       "runtime": "mcp",
       "timeout_seconds": 60.0,
       "mcp": {
@@ -234,7 +241,7 @@
           "url": "https://gateway.pipeworx.io/fred/mcp"
         },
         "tool": "fred_get_series",
-        "schema_digest": "eee4253227c9caf9f2b7b10552d66f3f88caba9ce8d0870c19e1bbd49b032861",
+        "schema_digest": "1e499cd572588098dee56f35bd817d226badf99afa6bd6628faef557b210b927",
         "credentials": {
           "authorization": "PIPEWORX_API_KEY"
         }
