@@ -10,6 +10,10 @@ recorded live, through Azathoth's own MCP client, with no `_apiKey` given.
 The pin is the digest of what Pipeworx lists, `_apiKey` and all, recorded beside
 the answer as the listing it was served. A replay server here lists exactly that,
 and answers as Pipeworx did, and Azathoth's own MCP executor calls it.
+
+Version 1.0.1 is pinned to what Pipeworx has listed since December 14, 2026,
+when it added `value_numeric` to each observation and Azathoth stopped every
+step bound to 1.0.0. Its answer was recorded again, under the new pin.
 """
 
 import asyncio
@@ -184,6 +188,19 @@ def segment_holding(
 # What it calls
 
 
+def test_it_is_version_1_0_1_and_keeps_the_ids_of_the_tool_it_was() -> None:
+    tool = document(FOLDER / "tool.json")
+    found = implementation()
+
+    assert str(tool.definition.id) == "3403f4d9-db6d-595d-b139-c3236ea05767"
+    assert str(found.id) == "9b98a887-38c4-574c-a6c6-55c9c0a090df"
+    assert (tool.definition.version, found.tool_version, found.version) == (
+        "1.0.1",
+        "1.0.1",
+        "1.0.1",
+    )
+
+
 def test_it_calls_pipeworx_fred_pack_with_its_key_named_and_a_timeout() -> None:
     found = implementation()
     binding = found.mcp
@@ -205,6 +222,13 @@ def test_its_pin_is_the_digest_of_what_pipeworx_lists() -> None:
     assert binding.schema_digest == mcp_schema_digest(
         schemas["input_schema"], schemas["output_schema"]
     )
+
+
+def test_pipeworx_lists_value_numeric_as_an_optional_twin_of_each_value() -> None:
+    observation = listed()["output_schema"]["properties"]["observations"]["items"]
+
+    assert observation["properties"]["value_numeric"]["type"] == ["number", "null"]
+    assert observation["required"] == ["date", "value"]
 
 
 def test_pipeworx_lists_a_fred_key_as_a_required_input() -> None:
@@ -275,8 +299,27 @@ def test_a_month_fred_has_no_value_for_is_null_never_a_zero() -> None:
     observations = call()["observations"]
 
     assert isinstance(observations, list)
-    assert {"date": "2025-10-01", "value": None} in observations
-    assert {"date": "2026-11-01", "value": "337.196"} in observations
+    assert {"date": "2025-10-01", "value": None, "value_numeric": None} in observations
+    assert {"date": "2026-11-01", "value": "337.196", "value_numeric": 337.196} in observations
+
+
+def test_each_value_numeric_is_its_value_as_a_number_or_null_with_it() -> None:
+    observations = call()["observations"]
+
+    assert isinstance(observations, list)
+    assert len(observations) == 15
+
+    for observation in observations:
+        assert isinstance(observation, dict)
+
+        value = observation["value"]
+        numeric = observation["value_numeric"]
+
+        if value is None:
+            assert numeric is None, observation
+        else:
+            assert isinstance(value, str)
+            assert numeric == float(value), observation
 
 
 def test_a_tool_pipeworx_changed_is_not_called() -> None:
@@ -303,6 +346,7 @@ def test_a_value_is_cited_by_its_date_and_the_series_by_its_units() -> None:
     for line, quote in (
         ("observations[0].date: 2026-11-01", "2026-11-01"),
         ("observations[0].value: 337.196", "337.196"),
+        ("observations[0].value_numeric: 337.196", "337.196"),
         ("units: Index 1982-1984=100", "Index 1982-1984=100"),
         ("series_id: CPIAUCSL", "CPIAUCSL"),
     ):
