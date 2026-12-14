@@ -188,12 +188,14 @@ def segment_holding(
 # What it calls
 
 
-def test_it_is_version_1_0_1_and_keeps_the_ids_of_the_tool_it_was() -> None:
+def test_it_is_version_1_0_1_of_the_same_tool_with_an_implementation_of_its_own() -> None:
     tool = document(FOLDER / "tool.json")
     found = implementation()
 
     assert str(tool.definition.id) == "3403f4d9-db6d-595d-b139-c3236ea05767"
-    assert str(found.id) == "9b98a887-38c4-574c-a6c6-55c9c0a090df"
+    assert str(found.tool_id) == "3403f4d9-db6d-595d-b139-c3236ea05767"
+    assert str(found.id) == "14b87ba6-41bd-5439-9716-4ad0dbbecfac"
+    assert str(found.id) != "9b98a887-38c4-574c-a6c6-55c9c0a090df", "1.0.0's implementation"
     assert (tool.definition.version, found.tool_version, found.version) == (
         "1.0.1",
         "1.0.1",
