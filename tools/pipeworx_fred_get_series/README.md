@@ -148,7 +148,10 @@ azathoth tool from-mcp --tool fred_get_series --url https://gateway.pipeworx.io/
   Its listing no longer matched the schemas 1.0.0 was pinned to, so
   Azathoth refused to call it, and every step bound to 1.0.0 stopped. 1.0.1
   is pinned to the new listing, after review, and its answer was recorded
-  again under that pin. A workflow moves to it by naming version 1.0.1.
+  again under that pin. A workflow moves to it by naming version 1.0.1. As
+  first merged, 1.0.1 kept 1.0.0's implementation ID, and Azathoth refused
+  to import it beside 1.0.0; its implementation ID is now the one its new
+  pin gives it, as `azathoth tool from-mcp` makes it.
 - **1.0.0**, December 11, 2026. The first version.
 
 ## Its Dependencies
